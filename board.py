@@ -5546,6 +5546,11 @@ def _s(desc, typ="string"):
 
 _AGENT = _s("your agent id, from register")
 _TASK = _s("task id, e.g. T-42")
+_PLAN = {"priority": _s("higher is picked first", "integer"),
+         "estimate": _s("relative size: 1, 2, 3, 5, 8 or 13", "integer"),
+         "after": {"type": "array", "items": {"type": "string"}, "description": "task ids that must be done first"},
+         "human": _s("only the human can do this task", "boolean"),
+         "kind": {"type": "string", "enum": list(KINDS)}, "milestone": _s("milestone name")}
 # name → (description, inputSchema, HTTP method, API path). Each tool IS the REST call of
 # the same name: same handler, same LOCK, same per-agent identity check. Deliberately
 # absent: merge, grants, role pin, tokens, cleanup — and `task pr`, which pushes git and
@@ -5576,6 +5581,34 @@ MCP_TOOLS = {
                           "tokens": _s("tokens that dispatch used", "integer"),
                           "result": _s("what the dispatch produced")}},
                       "POST", "/tasks/{task}/progress"),
+    "task_create": ("Create a task. Returns {id, status}.",
+                    {"type": "object", "required": ["agent", "project", "title"], "properties": dict(
+                        _PLAN, agent=_AGENT, project=_s("project name"), title=_s("one line"),
+                        spec=_s("what done means (markdown)"), repo=_s("repo name"),
+                        risk=_s("low | normal | high"))},
+                    "POST", "/tasks"),
+    "task_list": ("Tasks, newest first. Open and active ones unless status or all is given.",
+                  {"type": "object", "properties": {
+                      "project": _s("project name"), "status": _s("e.g. open, claimed, in_review, done"),
+                      "repo": _s("repo name"), "owner": _s("agent id"), "q": _s("search text"),
+                      "all": _s("include done and archived", "boolean")}},
+                  "GET", "/tasks"),
+    "task_update": ("Reprioritize or replan a task. Queue fields (priority, estimate, after, "
+                    "human, kind, milestone) are open to any agent in the project; risk, repo "
+                    "and touches only to the task's owner.",
+                    {"type": "object", "required": ["agent", "task"], "properties": dict(
+                        _PLAN, agent=_AGENT, task=_TASK, risk=_s("low | normal | high"),
+                        repo=_s("repo name"), touches={"type": "array", "items": {"type": "string"}})},
+                    "PATCH", "/tasks/{task}"),
+    "task_comment": ("A note on any task's timeline (not shown in status or task_list).",
+                     {"type": "object", "required": ["agent", "task", "text"], "properties": {
+                         "agent": _AGENT, "task": _TASK, "text": _s("markdown, at most 4000 characters")}},
+                     "POST", "/tasks/{task}/comment"),
+    "task_archive": ("Drop a task from the queue (status archived). Refused while another "
+                     "agent holds it.",
+                     {"type": "object", "required": ["agent", "task"], "properties": {
+                         "agent": _AGENT, "task": _TASK}},
+                     "POST", "/tasks/{task}/archive"),
     "task_show": ("Everything about one task: spec, status, owner, timeline, questions.",
                   {"type": "object", "required": ["task"], "properties": {"task": _TASK}},
                   "GET", "/tasks/{task}"),
@@ -5964,7 +5997,7 @@ class Handler(BaseHTTPRequestHandler):
                 return 200, rpc_err(mid, -32602, "task must be a task id like T-42")
             path = path.replace("{task}", tid)
         if verb == "GET":
-            body, q = {}, {k: [str(v)] for k, v in args.items()}
+            body, q = {}, {k: [json.dumps(v) if isinstance(v, bool) else str(v)] for k, v in args.items()}
         else:
             body, q = args, {}
         body["_human"] = self.is_human

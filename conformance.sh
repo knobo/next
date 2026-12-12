@@ -3162,9 +3162,9 @@ check "a 2026-07-28 probe gets a non-modern 400, and initialize after it on one 
 R=$(curl -sS -m 5 -i -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}' "$BOARD_URL/api/v1/status")
 grep -qi '^Connection: close' <<<"$R" && ok "a refusal that never read the body closes the connection (REST too)" || no "unread body keep-alive" "$R"
 check "ping" "$(body "$(mcp "$MAT" '{"jsonrpc":"2.0","id":"p","method":"ping"}')")" '.id=="p" and .result=={}'
-check "tools/list is exactly the agent loop — no merge, grants, pin, token or cleanup" \
+check "tools/list is the agent loop plus task admin — no merge, grants, pin, token or cleanup" \
   "$(body "$(mcp "$MAT" '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')")" \
-  '([.result.tools[].name]|sort)==["ask","register","status","task_claim","task_next","task_progress","task_show"] and ([.result.tools[]|.inputSchema.type=="object"]|all)'
+  '([.result.tools[].name]|sort)==["ask","register","status","task_archive","task_claim","task_comment","task_create","task_list","task_next","task_progress","task_show","task_update"] and ([.result.tools[]|.inputSchema.type=="object"]|all)'
 check "an unknown method is JSON-RPC -32601" "$(body "$(mcp "$MAT" '{"jsonrpc":"2.0","id":3,"method":"nope"}')")" '.error.code==-32601'
 check "an unknown tool is JSON-RPC -32602" "$(call "$MAT" merge '{}')" '.error.code==-32602'
 check "a missing required argument is -32602" "$(call "$MAT" task_claim '{"task":"T-1"}')" '.error.code==-32602'
@@ -3214,6 +3214,28 @@ call "$MAT" task_claim "{\"agent\":\"$MAID\",\"task\":\"$MT2\"}" >/dev/null
 check "_human:true in the arguments does not let a per-agent token write on another agent's task" \
   "$(call "$MPT" task_progress "{\"agent\":\"$MBID\",\"_human\":true,\"task\":\"$MT2\",\"note\":\"as the owner\"}")" \
   '.result.isError==true and .result.structuredContent.status==403 and (.result.structuredContent.error|test("owned by"))'
+check "_human:true does not let a per-agent token archive another agent's task (task_archive honours _human)" \
+  "$(call "$MPT" task_archive "{\"agent\":\"$MBID\",\"_human\":true,\"task\":\"$MT2\"}")" \
+  '.result.isError==true and .result.structuredContent.status==409'
+# Task admin over MCP: create, list, reprioritize, comment, archive — the REST rules, unchanged.
+MC=$(call "$MPT" task_create "{\"agent\":\"$MBID\",\"project\":\"mcp\",\"title\":\"made over mcp\",\"priority\":5,\"kind\":\"chore\"}")
+MC=$(jq -r .result.structuredContent.id <<<"$MC")
+check "task_create over MCP creates the task, priority and kind included" "$(call "$MPT" task_show "{\"task\":\"$MC\"}")" \
+  '.result.structuredContent.priority==5 and .result.structuredContent.kind=="chore"'
+
+check "task_create over MCP cannot create as another agent" \
+  "$(call "$MPT" task_create "{\"agent\":\"$MAID\",\"project\":\"mcp\",\"title\":\"as agent a\"}")" '.result.structuredContent.status==403'
+check "task_update reprioritizes a task the agent does not own" \
+  "$(call "$MPT" task_update "{\"agent\":\"$MBID\",\"task\":\"$MT2\",\"priority\":42}")" '.result.structuredContent.priority==42'
+check "task_update can NOT change risk on another agent's task" \
+  "$(call "$MPT" task_update "{\"agent\":\"$MBID\",\"task\":\"$MT2\",\"risk\":\"low\"}")" '.result.isError==true and .result.structuredContent.status==403'
+check "task_list over MCP finds it, and all:true is read as a boolean" \
+  "$(call "$MPT" task_list '{"project":"mcp","q":"made over mcp","all":true}')" "[.result.structuredContent.tasks[].id]==[\"$MC\"]"
+check "task_comment over MCP" \
+  "$(call "$MPT" task_comment "{\"agent\":\"$MBID\",\"task\":\"$MC\",\"text\":\"note via mcp\"}")" '.result.isError==false'
+check "task_archive over MCP archives an unheld task" \
+  "$(call "$MPT" task_archive "{\"agent\":\"$MBID\",\"task\":\"$MC\"}")" '.result.isError==false'
+check "... and it is archived" "$(call "$MPT" task_show "{\"task\":\"$MC\"}")" '.result.structuredContent.status=="archived"'
 call "$MPT" task_progress "{\"agent\":\"$MBID\",\"task\":\"$MT\",\"status\":\"blocked\",\"note\":\"undeclared\"}" >/dev/null
 check "an undeclared argument (status) never reaches the handler" \
   "$(call "$MPT" task_show "{\"task\":\"$MT\"}")" '.result.structuredContent.status=="claimed"'
