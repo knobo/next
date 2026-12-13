@@ -827,7 +827,10 @@ print(next((l['token'] for l in c['logins'] if l['name']=='${FORGE_LOGIN:-claude
             # in the body, or the server treats the call as that agent and refuses what only
             # the owner may do — `--human false`, handing a task back to the fleet (T-1527).
             [ -n "$t" ] || die "board task patch <id>... [fields...] (board help task)"
-            OWNER_HINT=1; b=$(body); [ -n "$BOARD_HUMAN_TOKEN" ] || b=$(with_agent "$b")
+            # Only for `--human`: a token leaked into an agent's env must not turn every patch
+            # into an owner patch (no ownership, no project check) — review of #51.
+            OWNER_HINT=1; b=$(body)
+            { [ -n "$BOARD_HUMAN_TOKEN" ] && jq -e 'has("human")' >/dev/null <<<"$b"; } || b=$(with_agent "$b")
             rc=0; for id in "${POS[@]}"; do req PATCH "/tasks/$id" "$b" || rc=1; done; exit $rc ;;
     estimate) # board task estimate <id> <points>   — relative size, one of 1 2 3 5 8 13.
             # A first-class verb rather than `task patch --estimate`, because the number
