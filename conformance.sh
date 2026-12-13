@@ -2145,6 +2145,18 @@ G_ERR=$(cli grant $CLIID deploy-cli 2>&1); G_RC=$?
 if [ "$G_RC" -ne 0 ] && grep -q "needs_human_token" <<<"$G_ERR"; then
   ok "cli grant without human token is refused"
 else no "cli grant without human token" "rc=$G_RC out='$G_ERR'"; fi
+H1=$(cli task create --title "owner hands back one" | jq -r .id)
+H2=$(cli task create --title "owner hands back two" | jq -r .id)
+cli task patch "$H1" "$H2" --human true >/dev/null
+check "cli task patch takes several ids" \
+  "$({ api GET "/tasks/$H1"; api GET "/tasks/$H2"; } | jq -sc 'map(.human)')" 'length == 2 and all(. == 1)'
+check "an agent cannot hand the owner's tasks back via the cli" \
+  "$(cli task patch "$H1" --human false)" '.needs_human_token == true'
+HB_ERR=$(cd "$CLIDIR" && board task patch "$H1" --human false 2>&1 >/dev/null)
+if grep -q "BOARD_AS_HUMAN=1" <<<"$HB_ERR"; then ok "a needs_human_token refusal tells how to load the token"
+else no "needs_human_token hint" "$HB_ERR"; fi
+check "the owner hands several tasks back with one cli patch (T-1527)" \
+  "$(BOARD_AS_HUMAN=1 BOARD_HUMAN_TOKEN="$HUMAN_TOKEN" cli task patch "$H1" "$H2" --human false >/dev/null; { api GET "/tasks/$H1"; api GET "/tasks/$H2"; } | jq -sc 'map(.human)')" 'length == 2 and all(. == null)'
 check "cli grant as human grants permission" \
   "$(BOARD_AS_HUMAN=1 BOARD_HUMAN_TOKEN="$HUMAN_TOKEN" cli grant $CLIID deploy-cli --json)" \
   '.grants|index("deploy-cli")'

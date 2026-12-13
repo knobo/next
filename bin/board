@@ -221,6 +221,9 @@ req() {  # req METHOD PATH [JSON] [--nocache]
   fi
   echo "$out"
   [ "$code" -lt 300 ] && return 0
+  # Only the owner's own verbs set OWNER_HINT: other refusals (project sync) say it themselves.
+  [ -n "${OWNER_HINT:-}" ] && [ -z "$BOARD_HUMAN_TOKEN" ] && jq -e '.needs_human_token == true' >/dev/null 2>&1 <<<"$out" \
+    && echo "board: owner only — this shell did not load the human token. Inside an agent session (e.g. \`!\` in Claude Code) prefix BOARD_AS_HUMAN=1; see board help owner" >&2
   return 1
 }
 
@@ -379,7 +382,7 @@ archive::board task archive <id> [note]::Archive a task.
 cleanup-done::board task cleanup-done [--project <p>]::Bulk-archive old done tasks.
 release::board task release <id>::Release a claimed task back to the queue.
 show::board task show <id> [--json]::Show a task's detail and timeline.
-patch::board task patch <id> [fields...]::Patch arbitrary fields on a task.
+patch::board task patch <id>... [--human true|false] [fields...]::Patch fields on one or more tasks. --human false hands the owner's tasks back to the agents (owner only, see board help owner).
 estimate::board task estimate <id> <points>::Set a task's relative size (1 2 3 5 8 13).
 deployed::board task deployed <id>::Mark a task as deployed.
 comment::board task comment <id> "note"::Add a free-text comment to a task.
@@ -533,6 +536,7 @@ inbox)
   req GET "/agents/$(agent_id)/inbox${as:+?as=$as}" ;;
 
 grant)
+  OWNER_HINT=1
   # board grant <agent> <grant> [--project <proj>] [--json]
   # board grant <grant> [--agent <agent>] [--project <proj>] [--json]
   parse "$@"
@@ -555,6 +559,7 @@ grant)
   jq -r '"\(.id) (\(.project)): " + (.grants | join(" "))' <<<"$r" ;;
 
 revoke)
+  OWNER_HINT=1
   # board revoke <agent> <grant> [--project <proj>] [--json]
   # board revoke <grant> [--agent <agent>] [--project <proj>] [--json]
   parse "$@"
@@ -818,7 +823,15 @@ print(next((l['token'] for l in c['logins'] if l['name']=='${FORGE_LOGIN:-claude
                 "owner\n  heartbeat \(.owner_agent.last_seen // "—")\n  ctx \(.owner_agent.ctx_pct // 0)  quota \([(.owner_agent.budget//{})|to_entries[]|"\(.key):\(.value)"]|join(" "))"
                else "owner  (none)" end)
             ' <<<"$r" ;;
-    patch)  req PATCH "/tasks/$t" "$(with_agent "$(body)")" ;;
+    patch)  # One or more ids. With the human token the owner patches AS the owner: no agent id
+            # in the body, or the server treats the call as that agent and refuses what only
+            # the owner may do — `--human false`, handing a task back to the fleet (T-1527).
+            [ -n "$t" ] || die "board task patch <id>... [fields...] (board help task)"
+            # Only for `--human`: a token leaked into an agent's env must not turn every patch
+            # into an owner patch (no ownership, no project check) — review of #51.
+            OWNER_HINT=1; b=$(body)
+            { [ -n "$BOARD_HUMAN_TOKEN" ] && jq -e 'has("human")' >/dev/null <<<"$b"; } || b=$(with_agent "$b")
+            rc=0; for id in "${POS[@]}"; do req PATCH "/tasks/$id" "$b" || rc=1; done; exit $rc ;;
     estimate) # board task estimate <id> <points>   — relative size, one of 1 2 3 5 8 13.
             # A first-class verb rather than `task patch --estimate`, because the number
             # is only worth recording if it is easy enough to record that it actually
@@ -1042,6 +1055,7 @@ ask)
   req POST /questions "$(with_agent "$(with_project "$b")")" ;;
 
 answer)
+  OWNER_HINT=1
   q="${1:?board answer Q-9 \"answer\"}"; a="${2:-}"; shift 2 || true; parse "$@"
   # BOARD_WHO names the sender. Unset it is the board's human identity (BOARD_HUMAN on the
   # server, default "human"); an agent answering under its own id sets BOARD_WHO=<agent-id>.
@@ -1199,6 +1213,24 @@ help|-h|--help)
   if [ "${1:-}" = task ] || [ "${1:-}" = tasks ]; then
     echo "board task <subcommand> ... — subcommands:"
     awk -F'::' '{printf "  %-42s %s\n", $2, $3}' <<<"$HELP_TASK"
+  elif [ "${1:-}" = owner ] || [ "${1:-}" = human ]; then
+    cat <<'OWNER'
+Owner-only operations need the human token. board loads it from `pass board/human-token`
+(or board/ws/<workspace>/owner-token) by itself — never paste it — but ONLY when no agent
+session is detected. In your own terminal just run the command; inside an agent session
+(`!` in Claude Code) prefix BOARD_AS_HUMAN=1.
+
+  board grant <agent> deploy-prod --project <p>     give an agent a permission
+  board revoke <agent> <grant> --project <p>        take it away
+  board task patch T-1 T-2 T-3 --human false        hand your tasks back to the agents
+  board task patch T-1 --human true                 take a task yourself
+  board answer Q-12 "yes"                           answer a question as yourself
+  board role pin <role> --agent <id> --project <p>  pin a role
+  board ceiling ...                                 quota ceilings
+
+Example from inside Claude Code:
+  ! BOARD_AS_HUMAN=1 board task patch T-1193 T-955 --human false
+OWNER
   elif [ -n "${1:-}" ]; then
     row=$(awk -F'::' -v n="$1" 'index("|" $1 "|", "|" n "|"){print; exit}' <<<"$HELP_TOPLEVEL")
     [ -n "$row" ] || die "unknown command: $1 (board help)"
@@ -1207,7 +1239,7 @@ help|-h|--help)
     sed -n '2,4p' "$0"; echo
     awk -F'::' '{printf "  %-16s %s\n", $1, $3}' <<<"$HELP_TOPLEVEL"
     echo
-    echo "board help <command> for usage, board help task for task subcommands"
+    echo "board help <command> for usage, board help task for task subcommands, board help owner for owner-only operations"
   fi ;;
 *) die "unknown command: $cmd (board help)" ;;
 esac
