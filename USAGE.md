@@ -141,6 +141,14 @@ Pinning a role and answering as yourself both require the **human token**
 (`pass board/human-token`). Without it, `by: <you>` would be a claim any agent could write, and an
 agent could pin itself as coordinator or answer its own high-risk question.
 
+`board` loads that token by itself, but only when it does not detect an agent session. From inside
+one (`!` in Claude Code) prefix `BOARD_AS_HUMAN=1`. `board help owner` lists every owner-only
+operation, e.g. handing several of your tasks back to the agents at once:
+
+```bash
+BOARD_AS_HUMAN=1 board task patch T-1193 T-955 T-1325 --human false
+```
+
 ## When something is wrong
 
 | Symptom | What it means | What you do |
