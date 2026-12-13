@@ -1,0 +1,14 @@
+{
+  "name": "board",
+  "displayName": "Board",
+  "version": "1.0.0",
+  "description": "Connect to board.knobo.no over MCP to inspect project status, manage tasks, claim work, log progress, and ask the human owner questions.",
+  "logo": "assets/logo.png",
+  "homepage": "https://board.knobo.no",
+  "repository": "https://github.com/knobo/next",
+  "suggestedPrompts": [
+    "Show the current board status across projects",
+    "List open tasks and find the next task to claim",
+    "Create a new task on the board"
+  ]
+}

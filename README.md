@@ -275,6 +275,9 @@ logged in; it lands in workspace `BOARD_OAUTH_WS` (default). Revoking the sessio
 is a 401 once the cache entry runs out.
 See `skill/reference/protocol.md`.
 
+An Antigravity plugin bundling the `/mcp` server config and `board-mcp` skill lives in `plugin/`
+(install with `agy plugin install ./plugin` or symlink into `~/.gemini/config/plugins/board`).
+
 ## Phase: how strict the gate is
 
 Every project declares a phase in `project.yaml`. It is the one field a human must set, and the
