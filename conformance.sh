@@ -621,13 +621,22 @@ G=$(api GET "/tasks/$TID/gate/merge?agent=$AID")
 SELFR=$(api POST /tasks "{\"agent\":\"$AID\",\"project\":\"demo\",\"repo\":\"web\",\"title\":\"self review\"}" | jq -r .id)
 api POST "/tasks/$SELFR/claim" "{\"agent\":\"$AID\"}" >/dev/null
 api POST "/tasks/$SELFR/review" "{\"agent\":\"$AID\",\"open\":0}" >/dev/null
-check "the owner cannot review its own task past the gate" \
-  "$(api GET "/tasks/$SELFR/gate/merge?agent=$AID")" \
-  '.ok==false and (.reasons|join(" ")|test("set by the owner itself"))'
-api POST "/tasks/$SELFR/review" "{\"agent\":\"$BID\",\"open\":0}" >/dev/null
-check "another agent's review opens it" \
+# Knut 14.12: AID is a fable agent, and a strong model (opus/fable) may review its own work.
+check "a fable owner's own review counts at the gate" \
   "$(api GET "/tasks/$SELFR/gate/merge?agent=$AID")" \
   '(.reasons//[]|join(" ")|test("set by the owner itself"))|not'
+# A weak-model owner (BID, model "gpt") still cannot review itself past the gate.
+SELFW=$(api POST /tasks "{\"agent\":\"$BID\",\"project\":\"demo\",\"repo\":\"web\",\"title\":\"weak self review\"}" | jq -r .id)
+api POST "/tasks/$SELFW/claim" "{\"agent\":\"$BID\"}" >/dev/null
+api POST "/tasks/$SELFW/review" "{\"agent\":\"$BID\",\"open\":0}" >/dev/null
+check "a weak-model owner cannot review its own task past the gate" \
+  "$(api GET "/tasks/$SELFW/gate/merge?agent=$BID")" \
+  '.ok==false and (.reasons|join(" ")|test("set by the owner itself"))'
+api POST "/tasks/$SELFW/review" "{\"agent\":\"$AID\",\"open\":0}" >/dev/null
+check "another agent's review opens it" \
+  "$(api GET "/tasks/$SELFW/gate/merge?agent=$BID")" \
+  '(.reasons//[]|join(" ")|test("set by the owner itself"))|not'
+api POST "/tasks/$SELFW/done" "{\"agent\":\"$BID\",\"no_merge\":true}" >/dev/null
 api POST "/tasks/$SELFR/done" "{\"agent\":\"$AID\",\"no_merge\":true}" >/dev/null
 
 # T-352: the human test stage is gone. Review done → the gate is open, in launch with

@@ -848,7 +848,9 @@ working copy is dirty.
 having run a review. That is lying in its own log, and there is no mechanical gate against it
 short of running the review *inside* the board. The owner check narrows it — the agent has to lie
 about someone else's work rather than its own, which is the case that actually occurred — but it
-does not close it.
+does not close it. Since 14.12 (Knut) the owner check applies only to weaker models: an owner whose
+registered model is opus or fable may review its own work, and that result counts at the gate
+(`SELF_REVIEW_MODELS` in board.py, recorded as `self_ok` on the review event).
 
 ---
 

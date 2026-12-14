@@ -53,7 +53,8 @@ No finding is better than a padded one. An empty list is a valid, common answer.
 The gate rejects a review result set by the task's owner (board.py: "the review result was set
 by the owner itself"). The coordinator that dispatched you IS the owner, so if the coordinator
 reports the number, the gate is only an echo of the owner's own word, and the merge stays stuck.
-That is why YOU run `board task review`, not the coordinator.
+That is why YOU run `board task review`, not the coordinator. (Exception since 14.12: an owner
+registered on an opus/fable model may report its own review — it does not need you to.)
 
 But a Claude subagent is not automatically a separate agent to the board. It inherits the
 parent's `CLAUDE_CODE_SESSION_ID`, and the board dedupes agents on exactly that `session` — so a

@@ -2023,6 +2023,21 @@ def review_round(tid):
     return res
 
 
+# Knut 14.12: a strong model reviews its own PR well enough; the self-review ban stays for the rest.
+SELF_REVIEW_MODELS = ("opus", "fable")
+
+
+def self_review_ok(aid):
+    a = db.execute("SELECT model FROM agents WHERE id=?", (aid,)).fetchone()
+    return bool(a) and any(n in (a["model"] or "").lower() for n in SELF_REVIEW_MODELS)
+
+
+def counted_reviews(tid, owner):
+    """Results in the current round the gate counts: other agents', and the owner's own when it
+    was reported by a strong model (`self_ok`, recorded at review time)."""
+    return [r for a, r in review_round(tid).items() if a != owner or r.get("self_ok")]
+
+
 def task_review(tid, aid, b):
     t = task(tid)
     if b.get("round"):
@@ -2030,10 +2045,11 @@ def task_review(tid, aid, b):
             raise Err(403, "only the owner starts a new review round (--round), after a fix")
         ev(t["project"], "task/" + tid, "task.review_round", aid)
     ev(t["project"], "task/" + tid, "task.review_result", aid,
-       open=int(b.get("open", 0)), fixed=int(b.get("fixed", 0)), sha=b.get("sha"))
-    # The columns are derived (UI, status, WIP counter): the worst NON-OWNER result in this
-    # round, same as the gate. Only the owner's word → NULL, i.e. still unreviewed.
-    rs = [r for a, r in review_round(tid).items() if a != t["owner"]]
+       open=int(b.get("open", 0)), fixed=int(b.get("fixed", 0)), sha=b.get("sha"),
+       self_ok=(aid == t["owner"] and self_review_ok(aid)) or None)
+    # The columns are derived (UI, status, WIP counter): the worst COUNTED result in this
+    # round, same as the gate. Only a weak owner's own word → NULL, i.e. still unreviewed.
+    rs = counted_reviews(tid, t["owner"])
     # T-751: a review on a finished task is history only; don't reopen it.
     if t["status"] in ("done", "merged", "archived"):
         return {"ok": True}
@@ -2068,7 +2084,7 @@ def gate_merge(tid, aid):
                        "task; come back to this one later. Do not wait in the foreground."
                        % (other["id"], other["owner"] or "unowned"))
     rs = review_round(tid)
-    others = [r for a, r in rs.items() if a != t["owner"]]
+    others = counted_reviews(tid, t["owner"])
     if not rs:
         reasons.append("no review result reported in this round (board task review)")
     elif not others:
@@ -2083,7 +2099,8 @@ def gate_merge(tid, aid):
         # and register() above dedupes on exactly that — so the obvious fix (let the
         # subagent report) silently comes back as the owner's own id, and the reader
         # concludes the gate itself is broken. That happened and stalled the queue.
-        reasons.append("the review result was set by the owner itself (%s) — a fresh "
+        reasons.append("the review result was set by the owner itself (%s), and only an "
+                       "opus/fable owner may review its own work — a fresh "
                        "agent must review, otherwise the gate is only an echo of the "
                        "owner's word. A subagent inherits your session: set BOTH "
                        "BOARD_SESSION and BOARD_CACHE before it registers, and let it "

@@ -66,7 +66,7 @@ these is true:
 |---|---|
 | The agent dies mid-task (crash, quota, closed laptop) | A lease expires, the reaper marks the task `orphaned`, and the next agent picks it up **with the worktree, branch, PR and last progress note**. |
 | Two agents edit the same files | `touches` overlap makes the task invisible to the second agent; a merge mutex means one merge at a time. |
-| An agent reviews its own work | The gate refuses a review result set by the task's own owner. |
+| An agent reviews its own work | The gate refuses a review result set by the task's own owner, unless the owner runs an opus/fable model. |
 | An agent grants itself permission | Grants come from a policy file on the board, keyed on `harness@host`. An agent cannot write them. |
 | Quota is shared across sessions and machines | The board takes the highest reading per window name per harness account and answers `.stop` — the agent does not re-derive thresholds. |
 | A human decision is needed at 3 a.m. | `board ask` returns immediately with a default. The agent builds the default, marks the PR, and moves on. The human overrides later, and the board turns that into new work. |
