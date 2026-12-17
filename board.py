@@ -4300,6 +4300,36 @@ def when(ts, label=""):
             % (MONO, DIM, escape(ts), escape(label), escape(ts[:16].replace("T", " ")), rel))
 
 
+def task_bump(tid, b):
+    """▲/▼ on the owner's list: five points a press, inside 0–100. An unset priority
+    counts as the board's default 50."""
+    human_only(b, "changing a priority")
+    d = (b or {}).get("dir")
+    if d not in ("up", "down"):
+        raise Err(400, "dir must be up or down")
+    t = db.execute("SELECT priority FROM tasks WHERE id=?", (tid,)).fetchone()
+    if not t:
+        raise Err(404, "unknown task %s" % tid)
+    cur = 50 if t["priority"] is None else t["priority"]
+    return task_patch(tid, HUMAN, dict(b, priority=max(0, min(100, cur + (5 if d == "up" else -5)))))
+
+
+def prio_buttons(t, back, human):
+    """The priority, with a button either side for the owner; just the number for an agent."""
+    p = 50 if t.get("priority") is None else t["priority"]
+    num = "<span class='%s w-8 text-center text-sm'>%d</span>" % (MONO, p)
+    if not human:
+        return num
+    def btn(d, sym, what):
+        return ("<form method=post action='/t/%s/bump' class='m-0'>"
+                "<input type=hidden name=dir value='%s'><input type=hidden name=back value='%s'>"
+                "<button class='btn btn-ghost btn-sm min-h-11 min-w-11 px-0' "
+                "aria-label='%s prioritet for %s'>%s</button></form>" % (
+                    escape(t["id"]), d, escape(back), what, escape(t["id"]), sym))
+    return ("<span class='prio inline-flex items-center'>%s%s%s</span>"
+            % (btn("down", "\u25bc", "Senk"), num, btn("up", "\u25b2", "\u00d8k")))
+
+
 def plan_chips(t):
     """Kind, milestone and what the task waits for — as small marks after the size.
 
@@ -5060,6 +5090,9 @@ UI_POST = [
          m.group(1), HUMAN, dict(b, **{k: b.get(k, "") for k in PLAN_FIELDS})))[1],
      lambda b, res: back_to(b, "/t/" + urllib.parse.quote(res.get("id", "")))),
     (r"/t/([^/]+)/done$", owner_done, proj_back),
+    (r"/t/([^/]+)/bump$",
+     lambda m, b, q: task_bump(m.group(1), b),
+     lambda b, res: back_to(b, "/t/" + urllib.parse.quote(res.get("id", "")))),
     (r"/q/([^/]+)/default$",
      lambda m, b, q: question_default(m.group(1), b),
      lambda b, res: back_to(b, "/q/" + urllib.parse.quote(res.get("id", "")))),

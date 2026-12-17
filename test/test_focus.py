@@ -141,6 +141,45 @@ class Focus(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("/q/%s/default" % qid, html)
 
+    # --- Task 2: priority up/down --------------------------------------------------
+    def bump(self, tid, d, token="human-token"):
+        return self.form("/t/%s/bump" % tid, {"dir": d}, token)[0]
+
+    def test_bump_up_by_five(self):
+        t = add_task(50)
+        self.assertEqual(self.bump(t, "up"), 302)
+        self.assertEqual(task(t)["priority"], 55)
+
+    def test_bump_clamps_at_100(self):
+        t = add_task(98)
+        self.bump(t, "up")
+        self.assertEqual(task(t)["priority"], 100)
+
+    def test_bump_clamps_at_0(self):
+        t = add_task(3)
+        self.bump(t, "down")
+        self.assertEqual(task(t)["priority"], 0)
+
+    def test_bump_null_priority_starts_at_50(self):
+        t = add_task(None)
+        self.bump(t, "up")
+        self.assertEqual(task(t)["priority"], 55)
+
+    def test_bump_refused_for_agent(self):
+        t = add_task(50)
+        self.assertEqual(self.bump(t, "up", "agent-token"), 403)
+        self.assertEqual(task(t)["priority"], 50)
+
+    def test_bump_bad_dir_is_400(self):
+        t = add_task(50)
+        self.assertEqual(self.bump(t, "sideways"), 400)
+
+    def test_prio_buttons_human_and_agent(self):
+        t = task(add_task(70))
+        self.assertIn("/t/%s/bump" % t["id"], board.prio_buttons(t, "/p/demo", True))
+        self.assertNotIn("/bump", board.prio_buttons(t, "/p/demo", False))
+        self.assertIn("70", board.prio_buttons(t, "/p/demo", False))
+
 
 if __name__ == "__main__":
     unittest.main()
