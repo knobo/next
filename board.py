@@ -4940,7 +4940,12 @@ def html_focus(project, token="", human=False, milestone=None):
                  "<a class='%s%s' href='/p/%s'>%s</a>" % (
                      LINK, " font-semibold" if n == project else "",
                      escape(urllib.parse.quote(n, safe="")), escape(n)) for n in names)))
-    h = [head(project, right, (("/status", "board"),), human)]
+    # Not ("/status", "board"): head() marks that link for THEME_JS to point at the last
+    # project, which on this page is this page. This one always goes to the overview.
+    h = [head(project, right, (), human).replace(
+        "<nav class='ml-auto flex items-center gap-4 text-sm'>",
+        "<nav class='ml-auto flex items-center gap-4 text-sm'>"
+        "<a class='%s' href='/status'>alle prosjekter</a>" % LINK, 1)]
 
     def mlink(key, label, extra=""):
         on = (milestone or None) == key

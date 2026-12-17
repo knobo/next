@@ -59,7 +59,8 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001 }
       # Mermaid (~2.5 MB) does not fit in the board-src ConfigMap (1 MiB cap). A pinned
       # copy is fetched at start and refused unless the sha256 matches — a mismatch is a
-      # supply-chain alarm, so the pod does not start. Bump both lines together.
+      # supply-chain alarm, so the pod does not start. An unreachable CDN is not: the
+      # board starts and diagrams stay as source. Bump url and want together.
       initContainers:
         - name: mermaid
           image: python:3.12-alpine
@@ -70,7 +71,11 @@ spec:
               import hashlib, urllib.request
               url = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
               want = "a43bc1afd446f9c4cc66ac5dd45d02e8d65e26fc5344ec0ef787f88d6ddb6f9e"
-              b = urllib.request.urlopen(url, timeout=60).read()
+              try:
+                  b = urllib.request.urlopen(url, timeout=60).read()
+              except Exception as e:  # CDN down or egress closed: start without diagrams
+                  print("mermaid not fetched (%s); diagrams show as source" % e)
+                  raise SystemExit(0)
               got = hashlib.sha256(b).hexdigest()
               assert got == want, "mermaid sha256 %s != %s" % (got, want)
               open("/static/mermaid.min.js", "wb").write(b)

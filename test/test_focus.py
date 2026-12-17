@@ -365,6 +365,33 @@ class Focus(unittest.TestCase):
         self.assertIn("'self'; form-action", csp)
         self.assertIn(board.MERMAID_SHA, csp)
 
+    # --- final review fixes ---------------------------------------------------------
+    def init_script(self, url, want):
+        import re, subprocess, yaml
+        docs = list(yaml.safe_load_all(open(os.path.join(os.path.dirname(board.__file__),
+                                                         "k8s", "board.yaml"))))
+        dep = next(x for x in docs if x and x.get("kind") == "Deployment")
+        code = dep["spec"]["template"]["spec"]["initContainers"][0]["command"][2]
+        out = tempfile.mkdtemp()
+        code = re.sub(r'url = ".*"', 'url = "%s"' % url, code)
+        code = re.sub(r'want = ".*"', 'want = "%s"' % want, code).replace("/static/", out + "/")
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=30)
+        return r.returncode, os.path.exists(os.path.join(out, "mermaid.min.js"))
+
+    def test_init_unreachable_cdn_starts_without_mermaid(self):
+        self.assertEqual(self.init_script("http://127.0.0.1:1/x.js", "0" * 64), (0, False))
+
+    def test_init_hash_mismatch_fails(self):
+        st, _, _ = self.page("/healthz")
+        rc, made = self.init_script(self.base + "/healthz", "0" * 64)
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(made)
+
+    def test_focus_page_links_to_all_projects(self):
+        p = self.proj()
+        html = self.page("/p/" + p)[1]
+        self.assertIn("<a class='%s' href='/status'>alle prosjekter</a>" % board.LINK, html)
+
 
 if __name__ == "__main__":
     unittest.main()
