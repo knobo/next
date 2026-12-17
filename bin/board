@@ -807,6 +807,8 @@ print(next((l['token'] for l in c['logins'] if l['name']=='${FORGE_LOGIN:-claude
               "PR     \(prn)  review \(.review_open // "—") open / \(.review_fixed // "—") fixed",
               "merge  \(.merge_sha // "—")",
               "worktree \(.worktree // "—")",
+              "own cost  \((.own_cost // {}) | if . == {} then "— (not reported)"
+                           else to_entries | map("\(.key) \(.value)") | join("  ") end)",
               "",
               (if ((.questions // []) | length) > 0 or ((.commands // []) | length) > 0 then
                  "waiting on you",

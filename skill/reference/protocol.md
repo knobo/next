@@ -14,6 +14,7 @@ known answer from the cache with `"stale":true`. **The agent always carries on.*
 | Register | `board register --project myproj --harness claude-code --host laptop --model fable --cap browser-test,kubectl-dev` | `POST /agents` → `{id: "cc-laptop-7f3a"}` | The board sets `grants` from the policy. Idempotent on `session`. |
 | Heartbeat | `board heartbeat [--ctx-pct 41 --budget '[{"window":"5h","used_pct":63}]']` | `POST /agents/{id}/heartbeat` | Renews `last_seen`, but **not** the lease on `current_task` — only claim and `task.progress` do that (Q-107). A process that has sat without progress longer than the lease is `stalled`, and the reaper hands its task on. |
 | Token report | (part of the heartbeat) | same | `ctx_pct` and `budget`: a LIST `[{window, used_pct, resets_at?}]`. An empty list is a valid, honest value ("do not know"); anything that is not a list is refused with 400. Old `rl5_pct`/`rl5_reset`/`rl7_pct` are translated to `5h`/`7d` at the edge (T-164). |
+| Own cost | (part of the heartbeat; the statusline hook sends it) | same | Optional `cost`: `{"unit":"usd","value":N}`, the session's CUMULATIVE counter. Leave it out if the harness has none; anything malformed, `null` included, is refused with 400. The board adds each increase to the agent's `current_task` (claim → done/release) and `board task show` returns it as `own_cost`, per unit, `{}` when nothing was reported. Separate from `cost`, which is subagent tokens. Best effort to within one heartbeat interval (DESIGN.md §3.5, T-191). |
 | Set capabilities | `board caps --add playwright` | `PUT /agents/{id}/capabilities` | Emits `agent.capabilities_set`. |
 | Finished | `board finished [--reason "queue empty" \| "quota 95%"]` | `POST /agents/{id}/finished` | Releases leases. The coordinator may then end the process. |
 | Create task | `board task create --repo web --title ... --spec-file t.md --requires browser-test --risk high --touches 'src/routes/**'` | `POST /tasks` | Any agent may do this (a finding → a new task for somebody else). `spec` is rendered as markdown on `/t/<id>` — headings, lists, code, quotes and http links — so write it for a reader. |
@@ -49,7 +50,8 @@ known answer from the cache with `"stale":true`. **The agent always carries on.*
 ```json
 {"session":"9fe776e4-…","model":"claude-fable-5-1","ctx_pct":41.2,
  "budget":[{"window":"5h","used_pct":63,"resets_at":"2026-09-07T09:00:00Z"},
-           {"window":"7d","used_pct":22}],"cwd":"/home/me/prog/myproj"}
+           {"window":"7d","used_pct":22}],"cwd":"/home/me/prog/myproj",
+ "cost":{"unit":"usd","value":1.25}}
 ```
 
 **Example — a question and its answer:**

@@ -69,6 +69,10 @@ CREATE TABLE IF NOT EXISTS agents (
   current_project TEXT, capabilities TEXT, preference TEXT,
   last_seen TEXT, status TEXT, registered TEXT,
   ctx_pct REAL, budget TEXT, current_task TEXT);
+-- What a task's OWN agent spent while it was the agent's current_task, per unit (T-191).
+-- Only ever added to, by the heartbeat; see charge_own_cost.
+CREATE TABLE IF NOT EXISTS own_cost (
+  task TEXT NOT NULL, unit TEXT NOT NULL, value REAL NOT NULL, PRIMARY KEY (task, unit));
 -- Per-agent tokens (T-858). Only the sha256 of the token is stored; the token itself is
 -- shown once, at issue. `pattern` is a glob over "harness@host" — the identities the
 -- token may register as and act as. No expiry: revoking is the only way out.
@@ -142,7 +146,10 @@ def open_db(path):
                           # 'owner' = the human inside ONE workspace (workspace login).
                           ("agent_tokens", "kind", "TEXT"),
                           # Which LOGIN at the vendor: two Claude accounts are two quotas.
-                          ("agents", "account", "TEXT")):
+                          ("agents", "account", "TEXT"),
+                          # The last cumulative cost reading, the baseline for own_cost (T-191).
+                          ("agents", "cost_unit", "TEXT"),
+                          ("agents", "cost_value", "REAL")):
 
         try:                                # database from before the column existed
             db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (_tbl, _col, _decl))
@@ -1114,12 +1121,55 @@ def budget_in(b):
     return json.dumps(ws) if ws else None
 
 
+COST_UNIT_RE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+
+
+def cost_in(b):
+    """The cumulative cost counter from a heartbeat as (unit, value), or None when the
+    harness sent none. Unit-tagged because only some harnesses have such a counter and
+    they do not count the same thing. A harness without one leaves the field out; null or
+    a half-filled object is refused, so "no reading" can never pass for a number."""
+    if "cost" not in b:
+        return None
+    c = b["cost"]
+    if not isinstance(c, dict):
+        raise Err(400, "cost must be an object {unit, value}, not %s" % type(c).__name__)
+    unit, v = c.get("unit"), c.get("value")
+    if not isinstance(unit, str) or not COST_UNIT_RE.fullmatch(unit):
+        raise Err(400, "cost.unit must be a string matching %s" % COST_UNIT_RE.pattern)
+    # The upper bound also catches Infinity and integers too large for a float; NaN fails
+    # every comparison.
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < 1e15:
+        raise Err(400, "cost.value must be a non-negative number")
+    return unit, float(v)
+
+
+def charge_own_cost(a, reading):
+    """Add what the agent spent since its previous reading to its current_task (T-191).
+
+    Increases are accumulated rather than a claim/done pair stored, so the sum survives a
+    takeover by another agent or session. The first reading, a changed unit and a counter
+    that went down (a new session under the same agent id) are baselines: they charge
+    nothing. Best effort at the edges: the previous reading is as old as the previous
+    heartbeat, so up to one interval before the claim is included and up to one before
+    done/release is lost."""
+    unit, v = reading
+    if a["current_task"] and a["cost_unit"] == unit and v > a["cost_value"]:
+        db.execute("INSERT INTO own_cost (task,unit,value) VALUES (?,?,?) "
+                   "ON CONFLICT(task,unit) DO UPDATE SET value=value+excluded.value",
+                   (a["current_task"], unit, v - a["cost_value"]))
+    db.execute("UPDATE agents SET cost_unit=?, cost_value=? WHERE id=?", (unit, v, a["id"]))
+
+
 def heartbeat(aid, b):
     a = agent(aid)
+    reading = cost_in(b)                # before any write
     db.execute("""UPDATE agents SET last_seen=?, status=CASE WHEN status='finished' THEN 'finished'
                   ELSE 'alive' END, ctx_pct=COALESCE(?,ctx_pct), budget=COALESCE(?,budget),
                   model=COALESCE(?,model) WHERE id=?""",
                (now(), b.get("ctx_pct"), budget_in(b), b.get("model"), aid))
+    if reading:
+        charge_own_cost(a, reading)
     # The heartbeat proves the process is alive, not that the work is progressing (Q-107).
     bi = budget_in(b)
     ev(a["current_project"], "agent/" + aid, "agent.heartbeat", aid,
@@ -1553,6 +1603,10 @@ def task_show(tid):
         "SELECT ts, actor, body FROM events WHERE stream=? AND type='task.progress' "
         "ORDER BY id", ("task/" + tid,)))
     d["cost"] = cost_of(d["dispatches"])
+    # The owner's own spend, {unit: value}; {} = nothing reported, which is not the same as
+    # 0. Kept out of `cost`: that is subagent tokens, and the units do not add up.
+    d["own_cost"] = {r["unit"]: round(r["value"], 6) for r in db.execute(
+        "SELECT unit, value FROM own_cost WHERE task=? ORDER BY unit", (tid,))}
     d["phase"] = phase_of(d["project"])
     # `text` as well as `note`. A comment stores its words under `text` (task_comment),
     # every other event that carries words uses `note` — and the timeline read only

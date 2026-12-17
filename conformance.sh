@@ -1895,6 +1895,27 @@ if grep -q '/agents/bbb222/heartbeat' "$SLROOT/calls" 2>/dev/null; then
   ok "statusline: two BOARD_URLs each resolve their own agent id"
 else no "statusline: two BOARD_URLs each resolve their own agent id" "$(cat "$SLROOT/calls" 2>&1)"; fi
 
+# The cost counter in the payload. The stub above records only the arguments, so this one
+# records the body. Missing must stay MISSING: a null is a 400 that loses the whole
+# heartbeat, and a made-up 0 is a reading nobody took.
+mkdir -p "$SLROOT/bin2"
+printf '#!/usr/bin/env bash\ncat > "$SLTMP_CALLS.tmp"; mv "$SLTMP_CALLS.tmp" "$SLTMP_CALLS"\n' > "$SLROOT/bin2/curl"
+chmod +x "$SLROOT/bin2/curl"
+sl_body() { # sl_body <cost json, or empty for none>  -- prints the heartbeat body
+  rm -f "$SLROOT/body"
+  env SLTMP_CALLS="$SLROOT/body" BOARD_URL=http://sl-a.example BOARD_TOKEN=tok \
+      input="{\"session_id\":\"sess1\",\"model\":{\"id\":\"m\"}${1:+,\"cost\":$1}}" \
+      BOARD_CACHE="$SLROOT/cache" PATH="$SLROOT/bin2:$PATH" bash hooks/statusline-heartbeat.sh
+  poll_until 30 0.1 test -s "$SLROOT/body"; cat "$SLROOT/body" 2>/dev/null
+}
+check "statusline: total_cost_usd is sent as a unit-tagged cost" "$(sl_body '{"total_cost_usd":1.25}')" \
+  '.cost == {"unit":"usd","value":1.25} and .model == "m" and .budget == []'
+check "statusline: a real 0 is a reading" "$(sl_body '{"total_cost_usd":0}')" '.cost.value == 0'
+for sl_c in '' null '{}' '{"total_cost_usd":null}'; do
+  check "statusline: no counter (${sl_c:-no cost block}) sends no cost field" "$(sl_body "$sl_c")" \
+    '.session == "sess1" and (has("cost") | not)'
+done
+
 # An in_review takeover on ANOTHER machine: the directory on the board does not exist here,
 # but the branch is pushed. `worktree add -b <br> origin/main` then gave an EMPTY branch and
 # silently threw away all the work. The worktree must be built from the branch.
@@ -2344,6 +2365,67 @@ check "metrics: a floor is left out of the estimate series rather than averaged 
   "$(jq -nc --arg m "$(curl -sS -m 5 "$BOARD_URL/metrics")" '{m:$m}')" \
   '(.m | test("board_task_estimate_tokens_total\\{project=\"sizing\"")) == false'
 
+echo "== what the task's own agent spent (own_cost) =="
+oc_reg()  { api POST /agents "{\"project\":\"owncost\",\"harness\":\"claude-code\",\"host\":\"oc\",\"session\":\"oc-$1-$$\"}" | jq -r .id; }
+oc_new()  { api POST /tasks "{\"project\":\"owncost\",\"title\":\"own cost $1\",\"agent\":\"$OA\"}" | jq -r .id; }
+oc_beat() { api POST "/agents/$1/heartbeat" "{\"cost\":{\"unit\":\"${3:-usd}\",\"value\":$2}}" >/dev/null; }
+oc_is()   { check "$1" "$(api GET "/tasks/$2")" "(.own_cost.usd // 0) * 1000 | round == $3"; }
+OA=$(oc_reg a); OB=$(oc_reg b)
+OT=$(oc_new one); OT2=$(oc_new two)
+check "own_cost is empty, not zero, when nothing was reported" "$(api GET "/tasks/$OT")" '.own_cost == {}'
+oc_beat "$OA" 5; oc_beat "$OA" 7
+api POST "/tasks/$OT/claim" "{\"agent\":\"$OA\"}" >/dev/null
+check "spend before the claim is not charged" "$(api GET "/tasks/$OT")" '.own_cost == {}'
+oc_beat "$OA" 7.5; oc_beat "$OA" 8.25
+oc_is "increases while the task is owned add up" "$OT" 1250
+oc_beat "$OA" 0.5
+oc_is "a counter that drops is a new baseline, never negative" "$OT" 1250
+oc_beat "$OA" 0.75
+oc_is "and counting goes on from the new baseline" "$OT" 1500
+check "a heartbeat without cost is still fine" "$(api POST "/agents/$OA/heartbeat" '{"ctx_pct":3}')" '.ok'
+oc_beat "$OA" 1
+oc_is "and does not disturb the last reading" "$OT" 1750
+oc_beat "$OA" 900 credits; oc_beat "$OA" 903 credits
+check "a changed unit is a new baseline, and units are kept apart" "$(api GET "/tasks/$OT")" \
+  '.own_cost.credits == 3 and (.own_cost.usd * 1000 | round) == 1750'
+check "own_cost is never mixed into the subagent token sum" "$(api GET "/tasks/$OT")" \
+  '.cost.tokens == 0 and .cost.dispatches == 0'
+oc_beat "$OA" 2
+for oc_bad in null '"1.5"' 3 '[]' '{}' '{"unit":"usd"}' '{"value":9}' '{"unit":5,"value":9}' \
+    '{"unit":"","value":9}' '{"unit":"usd","value":"9"}' '{"unit":"usd","value":-1}' \
+    '{"unit":"usd","value":true}' '{"unit":"usd","value":null}' '{"unit":"usd","value":NaN}' \
+    '{"unit":"usd","value":Infinity}' "{\"unit\":\"usd\",\"value\":1$(printf '0%.0s' {1..400})}"; do
+  oc_code=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' -d "{\"cost\":$oc_bad}" "$BOARD_URL/api/v1/agents/$OA/heartbeat")
+  [ "$oc_code" = 400 ] && ok "a malformed cost is refused: ${oc_bad:0:40}" \
+    || no "a malformed cost is refused: ${oc_bad:0:40}" "HTTP $oc_code"
+done
+oc_is "a refused cost charges nothing" "$OT" 1750
+# Blocked and in_review keep the owner, and so keep being charged.
+api POST "/tasks/$OT/blocked" "{\"agent\":\"$OA\",\"note\":\"waiting\"}" >/dev/null; oc_beat "$OA" 2.25
+oc_is "a blocked task is still charged to" "$OT" 2000
+api POST "/tasks/$OT/review" "{\"agent\":\"$OA\",\"open\":0,\"fixed\":0}" >/dev/null; oc_beat "$OA" 2.5
+oc_is "a task in review is still charged to" "$OT" 2250
+api POST "/tasks/$OT/release" "{\"agent\":\"$OA\"}" >/dev/null; oc_beat "$OA" 50
+oc_is "spend after the release is not charged" "$OT" 2250
+# B has never reported: its first reading is whatever the session had spent so far.
+api POST "/tasks/$OT/claim" "{\"agent\":\"$OB\"}" >/dev/null; oc_beat "$OB" 100
+oc_is "an agent's first reading is a baseline only" "$OT" 2250
+oc_beat "$OB" 100.5
+oc_is "a takeover adds to what the previous owner spent" "$OT" 2750
+api POST "/tasks/$OT/merge_verified" "{\"agent\":\"$OB\",\"sha\":\"abcdef1\"}" >/dev/null; oc_beat "$OB" 101
+oc_is "spend between merged and done is charged" "$OT" 3250
+api POST "/tasks/$OT/done" "{\"agent\":\"$OB\"}" >/dev/null; oc_beat "$OB" 150
+check "done freezes it" "$(api GET "/tasks/$OT")" '.status == "done" and (.own_cost.usd * 1000 | round) == 3250'
+oc_show() { BOARD_URL="$BOARD_URL" BOARD_TOKEN="$TOKEN" BOARD_CACHE="$TMP/oc-cache" bin/board task show "$1" 2>&1; }
+OSHOW=$(oc_show "$OT")
+grep -Eq '^own cost +.*usd 3\.25' <<<"$OSHOW" && ok "board task show prints own_cost" \
+  || no "board task show prints own_cost" "$OSHOW"
+OSHOW=$(oc_show "$OT2")
+grep -Eq '^own cost +— \(not reported\)' <<<"$OSHOW" && ok "board task show says so when nothing was reported" \
+  || no "board task show says so when nothing was reported" "$OSHOW"
+for oc_id in "$OA" "$OB"; do api POST "/agents/$oc_id/finished" '{}' >/dev/null; done
+
 echo "== the ceiling is the owner's, and only the owner's =="
 check "a project the policy does not mention says so in plain words" \
   "$(api GET '/status?project=sizing')" \
@@ -2590,6 +2672,31 @@ IDXPY
     && ok "…and says so on stderr rather than silently running slow" \
     || no "nothing was logged about the missing index"
 
+  echo "== own_cost on a database from before it existed =="
+  OCMIG=$(BOARD_DB="$TMP/ocmig.db" python3 - <<'OCPY' 2>&1
+import sqlite3, os
+p = os.environ["BOARD_DB"]
+d = sqlite3.connect(p)
+d.execute("CREATE TABLE agents (id TEXT PRIMARY KEY, harness TEXT, host TEXT, model TEXT, "
+          "session TEXT, current_project TEXT, capabilities TEXT, preference TEXT, last_seen TEXT, "
+          "status TEXT, registered TEXT, ctx_pct REAL, budget TEXT, current_task TEXT)")
+d.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, project TEXT, repo TEXT, title TEXT, spec TEXT, "
+          "status TEXT, requires TEXT, needs_grants TEXT, touches TEXT, risk TEXT, owner TEXT, "
+          "lease_until TEXT, worktree TEXT, branch TEXT, pr TEXT, merge_sha TEXT, review_open INTEGER, "
+          "review_fixed INTEGER, human_test TEXT, created TEXT, updated TEXT, priority INTEGER)")
+d.execute("INSERT INTO tasks (id,project,status,owner) VALUES ('M-1','demo','claimed','a1')")
+d.execute("INSERT INTO agents (id,current_project,status,current_task) VALUES ('a1','demo','alive','M-1')")
+d.commit(); d.close()
+import board
+board.open_db(p)                    # a second boot must be harmless
+for v in (3, 4.5):
+    board.heartbeat("a1", {"cost": {"unit": "usd", "value": v}})
+print(board.task_show("M-1")["own_cost"])
+OCPY
+)
+  [ "$OCMIG" = "{'usd': 1.5}" ] && ok "an existing database is migrated and charges own_cost" \
+    || no "an existing database is migrated and charges own_cost" "$OCMIG"
+
   echo "== reaper =="
   R=$(BOARD_DB="$TMP/reap.db" python3 - <<'REAPPY'
 import board
@@ -2681,7 +2788,9 @@ if [ "$OWN_SERVER" = 1 ]; then
     no "metrics contains routines" \
       "routines in metrics: $(grep -c 'board_routines_total' <<<"$R") line(s): $(grep 'board_routines_total' <<<"$R" | tr '\n' ' ')| routines row: $(api GET '/routines?project=demo' | jq -c '.routines')"
   fi
-  echo "$R" | grep -q 'board_routine_last_run_timestamp_seconds{project="demo",routine="clean"}' && ok "metrics contains last_run" || no "metrics contains last_run" "missing"
+  # A here-string, not `echo | grep -q`: grep quits at the first match, echo then dies of
+  # SIGPIPE, and pipefail turns a metric that IS there into "missing".
+  grep -q 'board_routine_last_run_timestamp_seconds{project="demo",routine="clean"}' <<<"$R" && ok "metrics contains last_run" || no "metrics contains last_run" "missing"
   
   echo "== reaper routines =="
   # test reaper spawns a routine task when due

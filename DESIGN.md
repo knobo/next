@@ -401,7 +401,8 @@ Heartbeats are written to `events` like everything else. A nightly job can compa
            {window:"7d", used_pct:.rate_limits.seven_day.used_percentage,
             resets_at:.rate_limits.seven_day.resets_at}]
            | map(select(.used_pct != null)),      # no reading ≠ a window at 0
-   cwd:.workspace.current_dir}' <<<"$input" \
+   cwd:.workspace.current_dir}
+   + ((.cost.total_cost_usd? | numbers | {cost:{unit:"usd", value:.}}) // {})' <<<"$input" \
  | curl -s -m 1 -H "Authorization: Bearer $BOARD_TOKEN" -H 'Content-Type: application/json' \
      -d @- "$BOARD_URL/api/v1/agents/$AGENT_ID/heartbeat" >/dev/null 2>&1 & )
 ```
@@ -416,6 +417,30 @@ exit.
 explicitly in their loop, or run `hooks/heartbeat-loop.sh` alongside the session. Their token
 report is best effort — most harnesses do not expose quota at all, and an empty window list is a
 valid, honest answer that the fallback ceiling then covers (§3.7, `budget.fallback`).
+
+**What the task's own agent spent (`own_cost`, T-191).** The subagent sum (`cost`) is tokens
+reported per dispatch; it says nothing about the coordinator. A heartbeat may therefore carry one
+optional, unit-tagged, *cumulative* counter: `cost: {"unit":"usd","value":N}`. For Claude Code that
+is `cost.total_cost_usd`; the token fields in the status line describe the current context window
+and go down on compaction, so they cannot be differenced. A harness without such a counter sends
+nothing, and nothing is inferred for it.
+
+The board keeps the last reading per agent and adds each *increase* to the agent's `current_task`,
+per unit, rather than storing a claim/done pair: that way the sum survives takeovers between agents
+and sessions. An agent's first reading, a changed unit and a counter that went down (a new session)
+are new baselines and charge nothing. `GET /tasks/{id}` returns the result as `own_cost`
+(`{"usd": 1.75}`, or `{}` when nothing was reported), never mixed into `cost.tokens`.
+
+- **Covered:** every phase from claim to `done`, `release`, archiving or orphaning: `claimed`,
+  `blocked`, `in_review`, `merging`, and merged-but-not-done (deploy, verification). None of those
+  transitions clears `current_task`.
+- **Not covered:** an `in_review` task between its release and the next claim (nobody owns it);
+  everything after `done`; work on a task the agent does not hold as `current_task`. An agent that
+  claims a second task is charged on the second only, and when that one ends, nothing is charged to
+  the first until it is claimed again.
+- **Best effort:** readings are as old as the last heartbeat. Up to one interval before the claim is
+  included, and up to one interval before `done`/`release` is lost. If heartbeats failed for a while,
+  the whole gap lands on the task held when the next one gets through.
 
 **Thresholds the board derives:** `alive` = seen in the last 5 min; `stale` = 5–60 min; `dead` =
 more than 60 min; `stalled` = seen in the last 5 min, but the lease on the task has expired.

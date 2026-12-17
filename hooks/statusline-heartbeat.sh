@@ -6,6 +6,9 @@
 # `map(select(.used_pct != null))`: if rate_limits is missing from the payload (API key,
 # Bedrock, a miss), we must not report a window with no reading — that would erase a good
 # number.
+# `cost` is the session's cumulative counter; the board charges its increases to the task
+# the agent holds (T-191). Left out entirely when the payload has no total_cost_usd: the
+# board refuses a null (and the whole heartbeat with it), and a 0 would be made up.
 # Never blocks the status line — 1 s timeout, backgrounded, errors ignored.
 # The agent id is per SESSION (bin/board start/register write it to session-<id>, keyed
 # under the board's own cache dir -- same urlsafe transform as bin/board's $CACHE, copied
@@ -38,7 +41,8 @@ fi
             resets_at:.rate_limits.five_hour.resets_at},
            {window:"7d", used_pct:.rate_limits.seven_day.used_percentage,
             resets_at:.rate_limits.seven_day.resets_at}]
-           | map(select(.used_pct != null))}' <<<"$input" \
+           | map(select(.used_pct != null))}
+   + ((.cost.total_cost_usd? | numbers | {cost:{unit:"usd", value:.}}) // {})' <<<"$input" \
  | curl -s -m 1 -H "Authorization: Bearer $BOARD_TOKEN" -H 'Content-Type: application/json' \
      ${WS:+-H "X-Board-Workspace: $WS"} \
      -d @- "$BOARD_URL/api/v1/agents/$AGENT_ID/heartbeat" >/dev/null 2>&1 & )
