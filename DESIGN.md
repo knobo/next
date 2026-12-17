@@ -642,6 +642,10 @@ So `GET /tasks/<id>` carries two more fields, and `/t/<id>` opens with them:
 
 - `questions` — every `open`/`defaulted` question with `task = <id>`, each with its `url`. The
   card links to `/q/<id>`, and `/q/<id>` links back.
+- `answers` (T-1384) — the task's `answered` questions: `id`, `text`, `answer`, `answered_by`,
+  `answered`, `url`. Deliberately NOT in `questions`, which means "still waiting on a human".
+  Before this the answer reached only the asker's inbox. `GET /questions/<id>` returns any one
+  question whatever its status (404 if unknown); the CLI is `board ask show Q-<n>`.
 - `commands` — what somebody is expected to run, each with a `why`, each with a copy button.
   Two sources: what an agent attached with `--cmd` (`board ask`, `board task blocked`,
   `board task progress`; repeatable, stored in `questions.cmds` and in the event body), and what

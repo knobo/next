@@ -1526,6 +1526,33 @@ def task_questions(tid):
                                 "status IN ('open','defaulted') ORDER BY id", (tid,))]
 
 
+def question_view(r):
+    return {"id": r["id"], "project": r["project"], "task": r["task"], "kind": r["kind"],
+            "status": r["status"], "text": r["text"], "default_answer": r["default_answer"],
+            "answer": r["answer"], "answered_by": r["answered_by"], "answered": r["answered"],
+            "asked_by": r["asked_by"], "cmds": jl(r["cmds"], []),
+            "url": "%s/q/%s" % (BASE_URL, r["id"])}
+
+
+def question_get(qid):
+    """One question, whatever its status. The answer used to reach only the agent that asked
+    (its inbox) — anyone else, a coordinator for instance, had to ask the human in chat."""
+    r = db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
+    if not r:
+        raise Err(404, "unknown question %s" % qid)
+    return question_view(r)
+
+
+def task_answers(tid):
+    """The task's questions a human (or the board) has answered, for ANY agent to read.
+    Kept apart from `questions`: that key means "still waiting on a human"."""
+    return [{"id": r["id"], "text": r["text"], "answer": r["answer"],
+             "answered_by": r["answered_by"], "answered": r["answered"],
+             "url": "%s/q/%s" % (BASE_URL, r["id"])}
+            for r in db.execute("SELECT * FROM questions WHERE task=? AND status='answered' "
+                                "ORDER BY id", (tid,))]
+
+
 def task_show(tid):
     """Everything another agent needs to take over, including the last progress note —
     reference/takeover.md asks for it, and before this it only lived in the event log."""
@@ -1569,6 +1596,7 @@ def task_show(tid):
                     "note": r["body"].get("note") or r["body"].get("text")} for r in rows]
     d["waiting_on"] = waiting_on(t)
     d["questions"] = task_questions(tid)
+    d["answers"] = task_answers(tid)
     d["commands"] = task_cmds(d, rows)
     d["url"] = "%s/t/%s" % (BASE_URL, tid)
     ost, oa = owner_view(t)
@@ -2374,7 +2402,7 @@ def deadline_of(v):
 
 
 # An agent ran `board ask show` / `board ask list` and the human got a question "show"
-# (Q-303): `ask` has no subcommands, so the first positional became the text. Refuse what
+# (Q-303): `ask` has no write subcommands (only `ask show Q-<n>`, a read), so the first positional became the text. Refuse what
 # is plainly a mistyped subcommand rather than put junk on the one list a person reads.
 CLI_WORDS = {"show", "list", "ls", "status", "inbox", "answer", "get", "help", "ask", "create"}
 
@@ -2387,7 +2415,8 @@ def junk_text(text, what):
     # ("show", "show Q-1", "ask list"). Short real questions ("Merge it?") must pass.
     if not words or (first in CLI_WORDS and len(words) < (2 if what == "task title" else 3)):
         return ("%s %r looks like a mistyped command, not %s. `board ask` takes ONE full-sentence "
-                "question and has no subcommands (use `board status` / `board inbox`); `board "
+                "question; its only subcommand is `board ask show Q-<n>` (use `board status` / `board inbox` "
+                "to list); `board "
                 "task create` takes a descriptive title." %
                 (what, " ".join(words), "a full sentence" if what == "question" else "a title"))
 
@@ -4921,6 +4950,7 @@ ROUTES = [
         # 'defaulted' is still overridable by a human — it must not disappear from this
         # list. .status tells the two apart.
         dict(r) for r in db.execute("SELECT * FROM questions WHERE status IN ('open','defaulted')")]}),
+    ("GET",    r"/questions/([^/]+)$",          lambda h, m, b, q: question_get(m[0])),
     ("POST",   r"/questions/([^/]+)/answer$",   lambda h, m, b, q: question_answer(
         m[0], b.get("answer", ""), b.get("by", HUMAN), b.get("note", ""), b)),
     ("POST",   r"/messages$",                   lambda h, m, b, q: message_send(b, actor(q, b))),

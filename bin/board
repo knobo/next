@@ -354,7 +354,7 @@ project::board project detect|show|init|sync|set::Project manifest operations.
 caps-probe|probe::board caps-probe::Probe this host's tool capabilities.
 task|tasks::board help task::Task lifecycle — see 'board help task' for subcommands.
 gate::board gate [merge] [task-id]::Check whether a task's merge/deploy gate is satisfied.
-ask::board ask "<question>" [--task <id>] [--default <a>] [--deadline 8h] [--cmd "<command>"]...::Ask the board (or a human) a question. --cmd may be repeated: each command lands on the question and on its task's card, ready to paste.
+ask::board ask "<question>" [--task <id>] [--default <a>] [--deadline 8h] [--cmd "<command>"]... | board ask show Q-<n> [--json]::Ask the board (or a human) a question; `ask show` reads any question and its answer, also one you did not ask. --cmd may be repeated: each command lands on the question and on its task's card, ready to paste.
 answer::board answer <question-id> "<answer>" [--note <note>]::Answer a pending question.
 message::board message <agent> --text "..."::Send a free-text message to an agent.
 routines|routine::board routines [--project <p>] [--status <s>] [--json]::List scheduled routines.
@@ -814,6 +814,11 @@ print(next((l['token'] for l in c['logins'] if l['name']=='${FORGE_LOGIN:-claude
                  ((.commands // [])[] | "  $ \(.cmd)\(if .why then "   (\(.why))" else "" end)"),
                  ""
                else empty end),
+              (if ((.answers // []) | length) > 0 then
+                 "answers",
+                 ((.answers // [])[] | "  \(.id)  \(.text // "")\n        → \(.answer // "")  (\(.answered_by // "—"), \(.answered // "—"))"),
+                 ""
+               else empty end),
               "timeline",
               (if ((.events // []) | length) == 0 then "  (empty)"
                else .events[] | "  \(.ts)  \(.type)  \(.actor)\(if .note then "  \(.note)" else "" end)"
@@ -1045,10 +1050,23 @@ ask)
   parse "$@"
   # One quoted question. A second word, or a subcommand word first, is a misplaced command
   # that would otherwise be filed as a question (Q-303).
+  # The ONE subcommand: `ask show Q-<n>` reads a question and its answer. Anything else
+  # starting with a command word is still refused below and never reaches POST /questions.
+  if [ "${POS[0]:-}" = show ] && [[ "${POS[1]:-}" =~ ^Q-[0-9]+$ ]] && [ -z "${POS[2]:-}" ]; then
+    r=$(req GET "/questions/${POS[1]}") || { echo "$r"; exit 1; }
+    jq -e '.error' >/dev/null 2>&1 <<<"$r" && { echo "$r"; exit 1; }
+    jq -e '.json' >/dev/null <<<"$(body)" && { echo "$r"; exit 0; }
+    jq -r '"\(.id)  \(.status)  task \(.task // "—")  asked by \(.asked_by // "—")",
+           "question  \(.text // "")",
+           (if .answer != null then "answer    \(.answer)\nanswered by \(.answered_by // "—") at \(.answered // "—")"
+            else "answer    (none yet)" end),
+           .url' <<<"$r"
+    exit 0
+  fi
   case "${POS[0]:-}" in
-    ask|answer|task|tasks|status|register|heartbeat|finished|inbox|message|routine|routines|\
+    show|list|ls|get|ask|answer|task|tasks|status|register|heartbeat|finished|inbox|message|routine|routines|\
     role|ceiling|pause|resume|gate|project|agent|agents|tail|open|help)
-      echo 'usage: board ask "your question" [--task T-1] [--default ...]' >&2; exit 1 ;;
+      echo 'usage: board ask "your question" [--task T-1] [--default ...]   |   board ask show Q-<n>' >&2; exit 1 ;;
   esac
   [ -z "${POS[1]:-}" ] || { echo 'usage: board ask "your question" (quote the whole question)' >&2; exit 1; }
   b=$(body text "${POS[0]:-}")

@@ -695,7 +695,7 @@ check "the inbox delivers the answer" "$IN" 'any(.questions[]; .answer=="A")'
 check "the inbox empties after reading" "$(api GET "/agents/$AID/inbox")" '.questions|length==0'
 # Junk guard: `board ask show` once put a question "show" in front of the human (Q-303).
 check "a question that is just 'show' is refused" \
-  "$(api POST /questions "{\"agent\":\"$AID\",\"project\":\"demo\",\"text\":\"show\"}")" '.error|test("no subcommands")'
+  "$(api POST /questions "{\"agent\":\"$AID\",\"project\":\"demo\",\"text\":\"show\"}")" '.error|test("mistyped")'
 check "a non-string title is a 400, not a 500" \
   "$(api POST /tasks "{\"agent\":\"$AID\",\"project\":\"demo\",\"title\":5}")" '.error|test("string")'
 check "a short real question is accepted" \
@@ -3466,6 +3466,48 @@ kill $KCPID 2>/dev/null; wait $KCPID 2>/dev/null
   && ok "a bat_ token is still checked by the board, not sent to Keycloak" || no "oauth bat_" ""
 kill $P3PID 2>/dev/null
 fi
+
+# ---------------------------------------------------------------------------
+# T-1384: the answer to a question must be readable by any agent in the project, not only
+# the one that asked (the inbox is the asker's). Agent A asks, the human answers, agent B
+# reads it through `board ask show` and through `board task show`.
+echo "== an answered question is visible to an agent that did not ask it (T-1384) =="
+AT=$(cli task create --title "T-1384 answer visibility" --repo web | jq -r .id)
+AQ=$(cli ask --task "$AT" "Which of the two migrations should land first, the schema or the data one?" | jq -r .id)
+check "agent A's question got an id" "{\"id\":\"$AQ\"}" '.id|test("^Q-[0-9]+$")'
+check "GET /questions/<id> returns an open question with an empty answer" \
+  "$(api GET /questions/$AQ)" '.status=="open" and .task=="'"$AT"'" and .answer==null and (.cmds|type=="array")'
+hum POST /questions/$AQ/answer '{"answer":"schema first","by":"human"}' >/dev/null
+check "GET /questions/<id> returns the answer and who gave it" "$(api GET /questions/$AQ)" \
+  '.status=="answered" and .answer=="schema first" and .answered_by and .answered and .asked_by and .project=="demo" and .url'
+REVB register --cap merge --model claude-sonnet-5 >/dev/null
+check "agent B (not the asker): board ask show --json has the answer" "$(REVB ask show "$AQ" --json)" \
+  '.answer=="schema first" and .answered_by'
+BSHOW=$(REVB ask show "$AQ")
+grep -q "schema first" <<<"$BSHOW" && grep -q "answered" <<<"$BSHOW" \
+  && ok "agent B: board ask show prints the answer and who answered" || no "ask show text" "$BSHOW"
+check "agent B: board task show --json lists it under answers" "$(REVB task show "$AT" --json)" \
+  '.answers|length==1 and .[0].answer=="schema first" and .[0].answered_by and .[0].id=="'"$AQ"'"'
+check "an answered question is absent from task show's questions" "$(REVB task show "$AT" --json)" \
+  '.questions|map(.id)|index("'"$AQ"'")|not'
+TSHOW=$(REVB task show "$AT")
+grep -q "schema first" <<<"$TSHOW" && ok "agent B: board task show (text) has an answers section" \
+  || no "task show text answers" "$TSHOW"
+check "GET /tasks/<id> shows the answer via the API too" "$(api GET /tasks/$AT)" '.answers[0].answer=="schema first"'
+check "GET /questions/<unknown> is a 404 error" "$(api GET /questions/Q-999999)" '.error'
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "$BOARD_URL/api/v1/questions/Q-999999")" = 404 ] \
+  && ok "an unknown question id is HTTP 404" || no "unknown question id is 404" ""
+REVB ask show Q-999999 >/dev/null 2>&1 && no "board ask show <unknown> exits non-zero" "exit 0" \
+  || ok "board ask show <unknown> exits non-zero"
+NQ0=$(api GET /questions | jq '.questions|length')
+for BAD in "show" "list" "status" "show Q-1 extra" "list Q-1"; do
+  # shellcheck disable=SC2086  — word splitting is the point: `ask show Q-1 extra` is 3 args
+  if REVB ask $BAD >/dev/null 2>&1; then no "board ask $BAD is refused" "exit 0"
+  else ok "board ask $BAD is refused"; fi
+done
+check "the refused ask-subcommands created no question" "$(api GET /questions)" ".questions|length==$NQ0"
+check "the server still refuses a question that is just 'show Q-1'" \
+  "$(api POST /questions "{\"agent\":\"$AID\",\"project\":\"demo\",\"text\":\"show Q-1\"}")" '.error'
 
 printf 'PASS %d  FAIL %d\n' "$PASS" "$FAIL"
 [ "$OWN_SERVER" = 1 ] && [ "$FAIL" -gt 0 ] && { echo "--- server log ---"; tail -20 "$TMP/log"; }
