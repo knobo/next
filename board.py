@@ -3102,6 +3102,31 @@ function apply(t){
   }
 }
 apply(get());
+var L='board:layout';
+function lay(){try{return localStorage.getItem(L)||'a';}catch(e){return 'a';}}
+function layApply(v){
+  var r=document.documentElement;r.classList.remove('lay-a','lay-b');r.classList.add('lay-'+v);
+  var b=document.querySelectorAll('[data-lay-set]');
+  for(var i=0;i<b.length;i++)b[i].setAttribute('aria-pressed',b[i].getAttribute('data-lay-set')===v?'true':'false');
+}
+layApply(lay());
+document.addEventListener('click',function(e){
+  var el=e.target&&e.target.closest?e.target.closest('[data-lay-set]'):null;
+  if(!el)return;
+  var v=el.getAttribute('data-lay-set');
+  try{localStorage.setItem(L,v);}catch(err){}
+  layApply(v);
+});
+document.addEventListener('DOMContentLoaded',function(){
+  layApply(lay());
+  var pj=document.querySelector('[data-focus-project]');
+  try{
+    if(pj)localStorage.setItem('board:last-project',pj.getAttribute('data-focus-project'));
+    var last=localStorage.getItem('board:last-project');
+    var h=document.querySelectorAll('a[data-board-home]');
+    for(var i=0;last&&i<h.length;i++)h[i].setAttribute('href','/p/'+encodeURIComponent(last));
+  }catch(err){}
+});
 document.addEventListener('click',function(e){
   var el=e.target&&e.target.closest?e.target.closest('[data-theme-set]'):null;
   if(!el)return;
@@ -3256,7 +3281,8 @@ def head(title, right="", nav=(("/status", "board"),), human=False):
             "<h1 class='text-xl font-semibold tracking-tight sm:text-2xl'>%s</h1>%s"
             "<nav class='ml-auto flex items-center gap-4 text-sm'>%s%s%s%s</nav></header>" % (
                 escape(title), right, ws_nav(),
-                "".join("<a class='%s' href='%s'>%s</a>" % (LINK, u, escape(t))
+                "".join("<a class='%s' href='%s'%s>%s</a>" % (
+                    LINK, u, " data-board-home" if u == "/status" else "", escape(t))
                         for u, t in nav),
                 theme_toggle(),
                 whoami(human)))
@@ -4599,8 +4625,8 @@ def band_head(p, human):
                "<input type='hidden' name='project' value='%s'>"
                "<button type='submit' class='badge badge-sm %s cursor-pointer'>%s</button>"
                "</form>" % (escape(p["name"]), act, confirm, escape(p["name"]), cls, label))
-    return ("<div class='band-head'><h2 class='band-name'>%s</h2>%s%s%s%s</div>" % (
-        escape(p["name"]), phase_control(p, human), tell(p),
+    return ("<div class='band-head'><h2 class='band-name'><a href='/p/%s'>%s</a></h2>%s%s%s%s</div>" % (
+        escape(urllib.parse.quote(p["name"], safe="")), escape(p["name"]), phase_control(p, human), tell(p),
         (" " + pause) if pause else "", (" " + btn) if btn else ""))
 
 
@@ -4852,6 +4878,127 @@ def owner_pos(d, human):
             if i + 1 < len(ids) else "")
     return " %s<span class='%s text-sm'>Oppgave %d av %d</span> %s" % (
         where_badges(d, multi_projects()), DIM, i + 1, len(ids), skip)
+
+
+def clip(text, n):
+    """At most n characters, cut at a word and marked, so a title never ends mid-word."""
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + " \u2026"
+
+
+def focus_row(ident, href, title, extra="", actions=""):
+    return ("<li class='frow'><a class='%s %s' href='%s'>%s</a>"
+            "<span class='ftitle'>%s</span>%s<span class='facts'>%s</span></li>" % (
+                LINK, MONO, href, escape(ident), md(clip(title or "", 140), inline=True, links=False),
+                extra, actions))
+
+
+def html_focus(project, token="", human=False, milestone=None):
+    """/p/<project>: one project, in the order the owner works it — what blocks the
+    agents, the agents, his own decisions and tasks, the milestones. Layout A and B are
+    the same markup; the <html> class from THEME_JS arranges it (see .focus in input.css)."""
+    d = focus_data(project, milestone)
+    p = d["project"]
+    qp = urllib.parse.quote(project, safe="")
+    back = "/p/" + qp + ("?m=" + urllib.parse.quote(milestone) if milestone else "")
+    known = sorted(set(GRANT_VOCAB) | {g for a in p["agents"] for g in (a.get("grants") or [])})
+    nblock = len(d["blockers"])
+    names = [r["name"] for r in db.execute("SELECT name FROM projects ORDER BY name")]
+    right = ("<span class='badge %s'>%d blokkert</span>"
+             "<span class='plinks'>%s</span>"
+             "<span class='themer' role='group' aria-label='oppsett: A én kolonne, B tre felt'>"
+             "<button type='button' class='th' data-lay-set='a' aria-pressed='false'>A</button>"
+             "<button type='button' class='th' data-lay-set='b' aria-pressed='false'>B</button></span>"
+             % ("badge-warning" if nblock else "badge-ghost", nblock, "".join(
+                 "<a class='%s%s' href='/p/%s'>%s</a>" % (
+                     LINK, " font-semibold" if n == project else "",
+                     escape(urllib.parse.quote(n, safe="")), escape(n)) for n in names)))
+    h = [head(project, right, (("/status", "board"),), human)]
+
+    def mlink(key, label, extra=""):
+        on = (milestone or None) == key
+        href = "/p/%s%s" % (qp, "?m=" + urllib.parse.quote(key) if key else "")
+        return "<a class='mlink%s' href='%s'%s>%s%s</a>" % (
+            " on" if on else "", escape(href), " aria-current='true'" if on else "",
+            escape(label), extra)
+    ms = [mlink(None, "Alle")]
+    for m in d["milestones"]:
+        pts = m["points"]
+        pct = round(100.0 * (m["points_closed"] if pts else m["closed"]) / ((pts or m["tasks"]) or 1))
+        ms.append(mlink(m["name"], m["name"],
+                        "<progress class='progress w-full' value='%d' max='100'></progress>"
+                        "<span class='%s text-xs'>%d/%d oppgaver · %d beslutninger</span>" % (
+                            pct, DIM, m["closed"], m["tasks"], m["open_decisions"])))
+    ms.append(mlink("-", "uten milepæl"))
+
+    def bl(b):
+        if b["kind"] == "question":
+            return focus_row(b["id"], "/q/" + escape(b["id"]), b["title"],
+                             " <span class='%s text-xs'>venter: %s</span>" % (DIM, escape(b["task"])),
+                             default_button(b, back) if human else "")
+        if b["kind"] == "grant":
+            act = ("<form method=post action='/agents/%s/grants' class='m-0'>"
+                   "<input type=hidden name=project value='%s'><input type=hidden name=grant value='%s'>"
+                   "<input type=hidden name=back value='%s'>"
+                   "<button class='btn btn-primary min-h-11'>Gi %s</button></form>" % (
+                       escape(b["agent"]), escape(project), escape(b["grant"]), escape(back),
+                       escape(b["grant"]))) if human else ""
+            return focus_row(b["id"], "/t/" + escape(b["id"]), b["title"],
+                             " <span class='%s text-xs'>%s trenger %s</span>" % (
+                                 DIM, escape(b["agent"]), escape(b["grant"])), act)
+        if b["kind"] == "human_task":
+            act = ("<form method=post action='/t/%s/done' class='m-0'>"
+                   "<input type=hidden name=project value='%s'><input type=hidden name=back value='%s'>"
+                   "<button class='btn btn-outline min-h-11'>Gjort</button></form>" % (
+                       escape(b["id"]), escape(project), escape(back))) if human else ""
+            return focus_row(b["id"], "/t/" + escape(b["id"]), b["title"],
+                             " <span class='badge badge-sm badge-warning'>låser opp %d</span>" % b["unblocks"], act)
+        return focus_row(b["id"], "/t/" + escape(b["id"]), b["title"],
+                         " <span class='%s text-xs'>%s</span>" % (DIM, escape(b.get("note") or "")))
+    blk = ("<ul class='flist'>%s</ul>" % "".join(bl(b) for b in d["blockers"])
+           if d["blockers"] else "<p class='%s text-sm'>Ingenting blokkerer agentene.</p>" % DIM)
+
+    def ag(a):
+        task = ("<a class='%s %s' href='/t/%s'>%s</a> %s" % (
+            LINK, MONO, escape(a["task"]), escape(a["task"]), escape(a["task_title"] or ""))
+            if a["task"] else "<span class='%s'>ledig</span>" % DIM)
+        wait = (" · venter på <a class='%s' href='/q/%s'>%s</a>" % (LINK, escape(a["waiting_on"]),
+                escape(a["waiting_on"])) if a["waiting_on"] else "")
+        return ("<li class='arow'><span class='dot %s' aria-hidden='true'></span>"
+                "<b class='%s text-sm'>%s</b><span class='text-sm'>%s"
+                "<span class='%s text-xs'> · %s%s</span></span>"
+                "<span class='ag-grants'>%s</span></li>" % (
+                    "dot-on" if a["alive"] else "dot-off", MONO, escape(a["id"]), task, DIM,
+                    escape(a["task_status"] or a["status"]), wait,
+                    grant_chips(a["row"], project, known, human)))
+    ags = ("<ul class='flist'>%s</ul>" % "".join(ag(a) for a in d["agents"])
+           if d["agents"] else "<p class='%s text-sm'>Ingen agenter jobber nå.</p>" % DIM)
+
+    dec = "".join(focus_row(q["id"], "/q/" + escape(q["id"]), q["text"],
+                            " <span class='badge badge-sm badge-ghost'>%s</span>" % (
+                                "board svarte" if q["status"] == "defaulted" else "beslutning"),
+                            default_button(q, back) if human else "")
+                  for q in d["decisions"])
+
+    def tr(t):
+        mb = (" <span class='badge badge-sm badge-ghost'>%s</span>" % escape(t["milestone"])
+              if t.get("milestone") else "")
+        return focus_row(t["id"], "/t/" + escape(t["id"]), t["title"], mb,
+                         prio_buttons(t, back, human))
+    top, later = d["tasks"][:10], d["tasks"][10:]
+    work = ("<ul class='flist'>%s%s</ul>%s" % (
+        dec, "".join(tr(t) for t in top),
+        "<details class='mt-2'><summary class='cursor-pointer text-sm'>senere (%d)</summary>"
+        "<ul class='flist'>%s</ul></details>" % (len(later), "".join(tr(t) for t in later))
+        if later else "")) if (dec or top) else "<p class='%s text-sm'>Ingenting venter på deg her.</p>" % DIM
+
+    h.append("<main class='focus' data-focus-project='%s'>"
+             "<section id='blockers' class='fsec fblock'><h2>Blokkerer agenter (%d)</h2>%s</section>"
+             "<section id='agents' class='fsec'><h2>Agenter som jobber (%d)</h2>%s</section>"
+             "<section id='work' class='fsec'><h2>Dine beslutninger og oppgaver (%d)</h2>%s</section>"
+             "<nav id='milestones' class='fsec' aria-label='Milepæler'><h2>Milepæler</h2>%s</nav>"
+             "</main>" % (escape(project), nblock, blk, len(d["agents"]), ags,
+                          len(d["decisions"]) + len(d["tasks"]), work, "".join(ms)))
+    return page(project, "".join(h))
 
 
 def html_task(tid, token="", human=False, project=""):
@@ -6273,6 +6420,10 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/q/([^/]+)$", path)
         if m and method == "GET":
             return html_question(m.group(1), token, human)
+        m = re.match(r"^/p/([^/]+)$", path)
+        if m and method == "GET":
+            return html_focus(urllib.parse.unquote(m.group(1)), token, human,
+                              q.get("m", [None])[0])
         m = re.match(r"^/t/([^/]+)$", path)
         if m and method == "GET":
             return html_task(m.group(1), token, human, q.get("project", [""])[0])

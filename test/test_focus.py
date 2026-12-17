@@ -275,6 +275,55 @@ class Focus(unittest.TestCase):
         a = self.fd(p)["agents"]
         self.assertEqual([(x["id"], x["task"]) for x in a], [(aid, t)])
 
+    # --- Task 4: /p/<project> ---------------------------------------------------------
+    def test_focus_page_sections_in_order(self):
+        p = self.proj()
+        t = add_task(project=p, status="claimed")
+        add_question(task=t, project=p)
+        add_task(project=p, human=1)
+        st, html, _ = self.page("/p/" + p)
+        self.assertEqual(st, 200)
+        pos = [html.find("id='%s'" % i) for i in ("blockers", "agents", "work", "milestones")]
+        self.assertTrue(all(x > 0 for x in pos), pos)
+        self.assertEqual(pos, sorted(pos))
+
+    def test_focus_page_agent_token_has_no_forms(self):
+        p = self.proj()
+        add_question(project=p)
+        add_task(project=p, human=1)
+        st, html, _ = self.page("/p/" + p, token="agent-token")
+        self.assertEqual(st, 200)
+        self.assertNotIn("/default'", html)
+        self.assertNotIn("/bump'", html)
+
+    def test_focus_unknown_project_404(self):
+        st, _, _ = self.page("/p/finnes-ikke-" + uid("x"))
+        self.assertEqual(st, 404)
+
+    def test_focus_milestone_param_escaped(self):
+        p = self.proj()
+        st, html, _ = self.page("/p/%s?m=%s" % (p, urllib.parse.quote("<b>x</b>")))
+        self.assertEqual(st, 200)
+        self.assertNotIn("<b>x</b>", html)
+
+    def test_focus_has_layout_toggle_and_theme_script(self):
+        p = self.proj()
+        st, html, hdr = self.page("/p/" + p)
+        self.assertIn("data-lay-set='a'", html)
+        self.assertIn("data-lay-set='b'", html)
+        self.assertIn(board.THEME_SHA, hdr.get("Content-Security-Policy", ""))
+        self.assertIn("board:layout", board.THEME_JS)
+
+    def test_status_links_projects_to_focus(self):
+        p = self.proj()
+        add_task(project=p)
+        st, html, _ = self.page("/status")
+        self.assertIn("href='/p/%s'" % p, html)
+
+    def test_clip_cuts_at_a_word(self):
+        self.assertEqual(board.clip("en to tre fire", 9), "en to \u2026")
+        self.assertEqual(board.clip("kort", 9), "kort")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -64,7 +64,7 @@ cat > "$D/shot.js" <<JS
 const { chromium } = require('playwright');
 (async () => {
   const b = await chromium.launch();
-  const pages = [['status','/status'],['task','/t/$T1'],['q','/q/$QP'],['blocked','/t/$T3']];
+  const pages = [['status','/status'],['task','/t/$T1'],['q','/q/$QP'],['blocked','/t/$T3'],['focus-a','/p/board'],['focus-b','/p/board?lay=b']];
   for (const scheme of ['light','dark']) {
     for (const vp of [[1280,900,'wide'],[390,844,'phone']]) {
       const c = await b.newContext({colorScheme: scheme, viewport: {width: vp[0], height: vp[1]},
@@ -74,6 +74,7 @@ const { chromium } = require('playwright');
       p.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
       for (const [name, path] of pages) {
         await p.goto('$B' + path, {waitUntil: 'networkidle'});
+        if (path.startsWith('/p/')) { await p.evaluate(l => localStorage.setItem('board:layout', l), path.endsWith('lay=b') ? 'b' : 'a'); await p.reload({waitUntil: 'networkidle'}); }
         if (path === '/status') for (const d of await p.\$\$('details')) await d.evaluate(e => e.open = true);
         await p.screenshot({path: '$OUT/' + name + '-' + scheme + '-' + vp[2] + '.png', fullPage: true});
         const ow = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);

@@ -62,7 +62,7 @@ print("/board.%s.css" % hashlib.sha256(b).hexdigest()[:12])
 PY
 )
 
-for pth in "/status" "/q/$QID" "/t/$TID"; do
+for pth in "/status" "/q/$QID" "/t/$TID" "/p/demo"; do
   H=$(curl -s -o "$D/body" -w '%{http_code}' -H "Authorization: Bearer $T" -D "$D/hdr" "$B$pth")
   [ "$H" = 200 ] || { no "$pth answered $H"; continue; }
   grep -q "<link rel=stylesheet href='$CSSURL'>" "$D/body" \
