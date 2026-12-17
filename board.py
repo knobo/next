@@ -3449,6 +3449,81 @@ def yours(p):
     return [t for t in p["tasks"] if t.get("human") and t.get("status") == "open"]
 
 
+HELD = ("claimed", "in_review", "merging", "blocked")
+
+
+def focus_data(project, milestone=None):
+    """What /p/<project> shows, sorted into its sections. Pure over status(project):
+    `blockers` is everything an agent waits on the owner for, `decisions` the rest of
+    his questions, `tasks` the rest of his own tasks. `milestone` filters the three; "-"
+    means tasks with none."""
+    s = status(project)
+    if not s["projects"]:
+        raise Err(404, "unknown project %s" % project)
+    p = s["projects"][0]
+    tasks = {t["id"]: t for t in p["tasks"]}
+    for r in db.execute("SELECT id, milestone, status, title, priority FROM tasks WHERE project=? "
+                        "AND status IN ('done','archived')", (project,)):
+        tasks.setdefault(r["id"], dict(r))
+    prio = lambda t: 50 if (t or {}).get("priority") is None else t["priority"]
+    waiters = {}
+    for t in p["tasks"]:
+        for x in t.get("waiting_on") or []:
+            waiters[x] = waiters.get(x, 0) + 1
+    questions = p["questions"] + p["questions_defaulted"]
+    blockers, seen = [], set()
+    for q in p["questions"]:
+        t = tasks.get(q["task"])
+        if t and t["status"] in HELD:
+            blockers.append(dict(q, kind="question", qkind=q["kind"], title=q["text"],
+                                 unblocks=1 + waiters.get(t["id"], 0), priority=prio(t), task_row=t))
+            seen.add(q["id"])
+    agents = []
+    for a in p["agents"]:
+        if a["status"] in ("dead", "finished"):
+            continue
+        t = tasks.get(a["current_task"])
+        wq = next((q["id"] for q in p["questions"] if t and q["task"] == t["id"]), None)
+        agents.append({"id": a["id"], "task": a["current_task"], "task_title": (t or {}).get("title"),
+                       "task_status": (t or {}).get("status"), "alive": a["status"] not in ("stale",),
+                       "status": a["status"], "waiting_on": wq, "grants": a["grants"], "row": a})
+        missing = [g for g in jl((t or {}).get("needs_grants")) if g not in a["grants"]]
+        if t and missing:
+            blockers.append({"kind": "grant", "id": t["id"], "title": t["title"], "agent": a["id"],
+                             "grant": missing[0], "unblocks": 1 + waiters.get(t["id"], 0),
+                             "priority": prio(t), "task_row": t, "agent_row": a})
+    notes = blocked_notes(project, [t["id"] for t in p["tasks"] if t["status"] == "blocked"])
+    for t in p["tasks"]:
+        if t["status"] == "blocked" and NEEDS_HUMAN.match(notes.get(t["id"], "")):
+            blockers.append({"kind": "needs_human", "id": t["id"], "title": t["title"],
+                             "note": notes[t["id"]], "unblocks": 1 + waiters.get(t["id"], 0),
+                             "priority": prio(t), "task_row": t})
+    mine = []
+    for t in sorted(yours(p), key=lambda t: -prio(t)):
+        if waiters.get(t["id"]):
+            blockers.append({"kind": "human_task", "id": t["id"], "title": t["title"],
+                             "unblocks": waiters[t["id"]], "priority": prio(t), "task_row": t})
+        else:
+            mine.append(t)
+    blockers.sort(key=lambda b: (-b["unblocks"], -b["priority"]))
+    decisions = [q for q in questions if q["id"] not in seen]
+
+    def ms_of(x):
+        t = x if "milestone" in x else tasks.get(x.get("task")) or (x.get("task_row") or {})
+        return (t or {}).get("milestone")
+    if milestone:
+        keep = (lambda x: not ms_of(x)) if milestone == "-" else (lambda x: ms_of(x) == milestone)
+        blockers = [b for b in blockers if keep(b.get("task_row") or {})]
+        decisions = [q for q in decisions if keep(q)]
+        mine = [t for t in mine if keep(t)]
+    ms = []
+    for m in p["milestones"]:
+        n = sum(1 for q in questions if (tasks.get(q["task"]) or {}).get("milestone") == m["name"])
+        ms.append(dict(m, open_decisions=n))
+    return {"project": p, "blockers": blockers, "agents": agents, "decisions": decisions,
+            "tasks": mine, "milestones": ms}
+
+
 def stuck(p):
     return len([t for t in p["tasks"] if t["status"] in ("blocked", "orphaned")])
 

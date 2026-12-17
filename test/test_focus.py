@@ -180,6 +180,101 @@ class Focus(unittest.TestCase):
         self.assertNotIn("/bump", board.prio_buttons(t, "/p/demo", False))
         self.assertIn("70", board.prio_buttons(t, "/p/demo", False))
 
+    # --- Task 3: focus_data ----------------------------------------------------------
+    def fd(self, project, milestone=None):
+        with board.LOCK:
+            board.use_ws("default")
+            return board.focus_data(project, milestone)
+
+    def proj(self):
+        name = uid("p")
+        ensure_project(name)
+        return name
+
+    def add_agent(self, project, task_id=None):
+        aid = uid("claude-code@h")
+        sql("INSERT INTO agents (id, harness, host, current_project, last_seen, status, "
+            "registered, current_task) VALUES (?,?,?,?,?,?,?,?)",
+            (aid, "claude-code", "h", project, board.now(), "alive", board.now(), task_id))
+        return aid
+
+    def kinds(self, data):
+        return {(b["kind"], b["id"]) for b in data["blockers"]}
+
+    def test_question_on_held_task_blocks(self):
+        p = self.proj()
+        t = add_task(project=p, status="claimed")
+        qid = add_question(task=t, project=p)
+        self.assertIn(("question", qid), self.kinds(self.fd(p)))
+
+    def test_missing_grant_blocks(self):
+        p = self.proj()
+        t = add_task(project=p, status="claimed", needs_grants=["merge"])
+        aid = self.add_agent(p, t)
+        g = [b for b in self.fd(p)["blockers"] if b["kind"] == "grant"]
+        self.assertEqual([(b["agent"], b["grant"]) for b in g], [(aid, "merge")])
+
+    def test_human_task_others_wait_on_blocks_with_count(self):
+        p = self.proj()
+        h = add_task(project=p, human=1)
+        add_task(project=p, after=[h])
+        add_task(project=p, after=[h])
+        b = [b for b in self.fd(p)["blockers"] if b["id"] == h]
+        self.assertEqual((b[0]["kind"], b[0]["unblocks"]), ("human_task", 2))
+
+    def test_blocked_needs_human_blocks(self):
+        p = self.proj()
+        t = add_task(project=p, status="blocked")
+        with board.LOCK:
+            board.ev(p, "task/" + t, "task.blocked", "x", note="needs human: rotate key")
+            board.db.commit()
+        self.assertIn(("needs_human", t), self.kinds(self.fd(p)))
+
+    def test_question_without_task_is_a_decision(self):
+        p = self.proj()
+        qid = add_question(project=p)
+        d = self.fd(p)
+        self.assertEqual([q["id"] for q in d["decisions"]], [qid])
+        self.assertEqual(d["blockers"], [])
+
+    def test_defaulted_question_is_a_decision(self):
+        p = self.proj()
+        qid = add_question(project=p, status="defaulted")
+        self.assertEqual([q["id"] for q in self.fd(p)["decisions"]], [qid])
+
+    def test_human_task_nobody_waits_on_is_a_task(self):
+        p = self.proj()
+        lo = add_task(project=p, human=1, priority=10)
+        hi = add_task(project=p, human=1, priority=90)
+        self.assertEqual([t["id"] for t in self.fd(p)["tasks"]], [hi, lo])
+
+    def test_milestone_filter_and_none_sentinel(self):
+        p = self.proj()
+        a = add_task(project=p, human=1, milestone="kh")
+        b = add_task(project=p, human=1)
+        self.assertEqual([t["id"] for t in self.fd(p, "kh")["tasks"]], [a])
+        self.assertEqual([t["id"] for t in self.fd(p, "-")["tasks"]], [b])
+
+    def test_unknown_milestone_gives_empty_sections(self):
+        p = self.proj()
+        add_task(project=p, human=1, milestone="kh")
+        d = self.fd(p, "finnes-ikke")
+        self.assertEqual((d["blockers"], d["decisions"], d["tasks"]), ([], [], []))
+
+    def test_open_decisions_count_per_milestone(self):
+        p = self.proj()
+        t = add_task(project=p, milestone="kh")
+        add_question(task=t, project=p)
+        ms = {m["name"]: m["open_decisions"] for m in self.fd(p)["milestones"]}
+        self.assertEqual(ms, {"kh": 1})
+
+    def test_agents_listed_with_task(self):
+        p = self.proj()
+        t = add_task(project=p, status="claimed")
+        aid = self.add_agent(p, t)
+        a = self.fd(p)["agents"]
+        self.assertEqual([(x["id"], x["task"]) for x in a], [(aid, t)])
+
 
 if __name__ == "__main__":
     unittest.main()
