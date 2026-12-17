@@ -210,8 +210,8 @@ done
 [ "$THEMEOK" = 1 ] && ok "the theme switch is on every page"
 HASHES=$(curl -s -D - -o /dev/null -H "Authorization: Bearer $HT" "$B/status" \
          | grep -i '^content-security-policy' | grep -o "sha256-" | wc -l)
-[ "$HASHES" = 2 ] && ok "both inline scripts are admitted by hash" \
-  || no "the CSP names $HASHES script hashes, expected 2 (theme + filters)"
+[ "$HASHES" = 3 ] && ok "the three inline scripts are admitted by hash" \
+  || no "the CSP names $HASHES script hashes, expected 3 (theme + filters + mermaid init)"
 # Landed rows must be hidden in the MARKUP, not only by the script at the end of <body>:
 # up to thirty of them per project would otherwise paint and then vanish, and stay for
 # good wherever the script does not run.

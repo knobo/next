@@ -56,7 +56,7 @@ A -X POST "$B/api/v1/tasks/$T6/claim" -d "{\"agent\":\"$A2\"}" >/dev/null
 A -X POST "$B/api/v1/tasks/$T6/progress" -d "{\"agent\":\"$A2\",\"dispatch\":\"implementer:sonnet\",\"tokens\":9100,\"result\":\"green\"}" >/dev/null
 A -X POST "$B/api/v1/tasks/$T3/blocked" -d "{\"agent\":\"$A1\",\"note\":\"waiting on a human design decision: total_input_tokens is the context window size and GOES DOWN on compaction, so the difference claimed→done is meaningless. The only cumulative field is cost.total_cost_usd, which breaks the vendor neutrality T-164 introduced.\"}" >/dev/null
 A -X POST "$B/api/v1/tasks/$T5/claim" -d "{\"agent\":\"$A3\"}" >/dev/null
-QP=$(A -X POST "$B/api/v1/questions" -d "{\"project\":\"board\",\"task\":\"$T3\",\"kind\":\"product\",\"text\":\"Should the board measure the coordinator's own share in USD (cumulative, but only one harness reports it), or should the task be closed as unbuildable?\",\"default\":\"a unit-tagged optional field\",\"options\":[\"usd\",\"close\"],\"deadline\":\"8h\",\"agent\":\"$A1\"}" | jq -r .id)
+QP=$(A -X POST "$B/api/v1/questions" -d "{\"project\":\"board\",\"task\":\"$T3\",\"kind\":\"product\",\"text\":\"Should the board measure the coordinator's own share in USD (cumulative, but only one harness reports it), or should the task be closed as unbuildable?\\n\\n\`\`\`mermaid\\nflowchart LR\\n  S[statusline] -->|tokens| B[board]\\n  B --> U{USD?}\\n\`\`\`\",\"default\":\"a unit-tagged optional field\",\"options\":[\"usd\",\"close\"],\"deadline\":\"8h\",\"agent\":\"$A1\"}" | jq -r .id)
 QD=$(A -X POST "$B/api/v1/questions" -d "{\"project\":\"board\",\"task\":\"$T4\",\"kind\":\"question\",\"text\":\"Should the heartbeat fire on every statusline render, or be throttled to every 20 seconds?\",\"default\":\"throttle to 20s\",\"deadline\":\"1s\",\"agent\":\"$A1\"}" | jq -r .id)
 echo "QP=$QP QD=$QD"; sleep 2; curl -s "$B/status" -H "Authorization: Bearer $HT" >/dev/null
 
@@ -72,6 +72,7 @@ const { chromium } = require('playwright');
       const p = await c.newPage();
       const errs = [];
       p.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+      p.on('response', r => { if (r.status() >= 400) errs.push(r.status() + ' ' + r.url()); });
       for (const [name, path] of pages) {
         await p.goto('$B' + path, {waitUntil: 'networkidle'});
         if (path.startsWith('/p/')) { await p.evaluate(l => localStorage.setItem('board:layout', l), path.endsWith('lay=b') ? 'b' : 'a'); await p.reload({waitUntil: 'networkidle'}); }

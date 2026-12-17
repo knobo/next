@@ -57,6 +57,26 @@ spec:
       # the gap before the new pod is allowed to start.
       terminationGracePeriodSeconds: 5
       securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001 }
+      # Mermaid (~2.5 MB) does not fit in the board-src ConfigMap (1 MiB cap). A pinned
+      # copy is fetched at start and refused unless the sha256 matches — a mismatch is a
+      # supply-chain alarm, so the pod does not start. Bump both lines together.
+      initContainers:
+        - name: mermaid
+          image: python:3.12-alpine
+          command:
+            - python3
+            - -c
+            - |
+              import hashlib, urllib.request
+              url = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
+              want = "a43bc1afd446f9c4cc66ac5dd45d02e8d65e26fc5344ec0ef787f88d6ddb6f9e"
+              b = urllib.request.urlopen(url, timeout=60).read()
+              got = hashlib.sha256(b).hexdigest()
+              assert got == want, "mermaid sha256 %s != %s" % (got, want)
+              open("/static/mermaid.min.js", "wb").write(b)
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+          volumeMounts:
+            - { name: static, mountPath: /static }
       containers:
         - name: board
           image: python:3.12-alpine
@@ -78,6 +98,8 @@ spec:
               value: /policy/board-policy.json
             - name: BOARD_BASE_URL
               value: https://${BOARD_HOST}
+            - name: BOARD_MERMAID
+              value: /static/mermaid.min.js
             # The owner's name on the board: the actor string in events, `answered_by` and
             # `pinned_by`. Keep it stable for the life of a board — see board.py.
             - name: BOARD_HUMAN
@@ -131,11 +153,13 @@ spec:
             - { name: tmp, mountPath: /tmp }
             - { name: src, mountPath: /src }
             - { name: policy, mountPath: /policy }
+            - { name: static, mountPath: /static, readOnly: true }
       volumes:
         - { name: data, persistentVolumeClaim: { claimName: board-data } }
         - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
         - { name: src, configMap: { name: board-src } }
         - { name: policy, configMap: { name: board-policy } }
+        - { name: static, emptyDir: { sizeLimit: 16Mi } }
 ---
 apiVersion: v1
 kind: Service

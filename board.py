@@ -2981,7 +2981,12 @@ def md(text, inline=False, links=True, number=True):
             i += 1                                   # the closing fence, if there is one
             # One block, one Kopier button (see COPY_JS). `\0` is replaced below once we know
             # how many blocks there are, so "2/3" lets the owner paste them in order.
-            out.append(cb_block(fence.group(1).lower(), "\n".join(body)))
+            if fence.group(1).lower() == "mermaid":
+                # Drawn in the browser by /static/mermaid.min.js; the escaped source is
+                # mermaid's input (it reads textContent) and stays readable if it fails.
+                out.append("<pre class='mermaid'>%s</pre>" % "\n".join(body))
+            else:
+                out.append(cb_block(fence.group(1).lower(), "\n".join(body)))
             continue
         if not line.strip():
             i += 1
@@ -3240,7 +3245,30 @@ def theme_toggle():
                       for k, lbl in (("system", "auto"), ("light", "light"), ("dark", "dark"))))
 
 
+# Mermaid is ~2.5 MB: too big for the ConfigMap that carries board.py (1 MiB), so k8s
+# fetches a pinned, sha256-checked copy into a volume at pod start (k8s/board.yaml) and
+# the board serves it as 'self'. Missing file = diagrams stay as readable source.
+MERMAID_PATH = os.environ.get("BOARD_MERMAID", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "ui", "node_modules", "mermaid", "dist",
+    "mermaid.min.js"))
+MERMAID_INIT_JS = """
+document.addEventListener('DOMContentLoaded',function(){
+  if(!window.mermaid)return;
+  var t=document.documentElement.getAttribute('data-theme');
+  var dark=t?t==='board-dark':matchMedia('(prefers-color-scheme: dark)').matches;
+  mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:dark?'dark':'default'});
+  mermaid.run({querySelector:'pre.mermaid'});
+});
+"""
+MERMAID_SHA = "'sha256-%s'" % base64.b64encode(
+    hashlib.sha256(MERMAID_INIT_JS.encode()).digest()).decode()
+MERMAID_TAGS = ("<script src='/static/mermaid.min.js' defer></script>"
+                "<script>%s</script>" % MERMAID_INIT_JS)
+
+
 def page(title, body):
+    if "<pre class='mermaid'>" in body:
+        body += MERMAID_TAGS
     return ("<!doctype html><html lang=en><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
             "<title>%s</title><link rel=stylesheet href='%s'>%s"
@@ -6116,7 +6144,8 @@ class Handler(BaseHTTPRequestHandler):
         # the network.
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'self' 'unsafe-inline'; "
-                         "script-src %s %s; form-action 'self'" % (THEME_SHA, FOCUS_SHA))
+                         "script-src %s %s %s 'self'; form-action 'self'"
+                         % (THEME_SHA, FOCUS_SHA, MERMAID_SHA))
         self.send_header("Strict-Transport-Security", "max-age=31536000")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -6405,6 +6434,14 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         if path == "/metrics" and method == "GET":
             return self.send(200, prometheus_metrics(), "text/plain; version=0.0.4; charset=utf-8")
+        if path == "/static/mermaid.min.js" and method == "GET":
+            try:
+                with open(MERMAID_PATH, "rb") as f:
+                    js = f.read()
+            except OSError:
+                raise Err(404, "mermaid is not installed on this board")
+            return self.send(200, js.decode("utf-8"), "application/javascript",
+                             extra=[("Cache-Control", "public, max-age=31536000, immutable")])
         if path == CSS_URL and method == "GET":
             # The content hash is in the filename, so the response can be cached
             # forever: a deploy yields a new URL. That saves the phone 25 kB per page

@@ -324,6 +324,47 @@ class Focus(unittest.TestCase):
         self.assertEqual(board.clip("en to tre fire", 9), "en to \u2026")
         self.assertEqual(board.clip("kort", 9), "kort")
 
+    # --- Task 5: mermaid ------------------------------------------------------------
+    def test_mermaid_fence_renders_pre(self):
+        h = board.md("```mermaid\nflowchart LR\nA-->B\n```")
+        self.assertIn("<pre class='mermaid'>", h)
+        self.assertIn("A--&gt;B", h)
+
+    def test_mermaid_source_is_escaped(self):
+        h = board.md("```mermaid\nA[<script>alert(1)</script>]\n```")
+        self.assertIn("&lt;script&gt;", h)
+        self.assertNotIn("<script>alert", h)
+
+    def test_page_with_mermaid_loads_script(self):
+        self.assertIn("/static/mermaid.min.js", board.page("x", board.md("```mermaid\nA-->B\n```")))
+        self.assertNotIn("/static/mermaid.min.js", board.page("x", "plain"))
+
+    def test_static_mermaid_404_when_missing(self):
+        old = board.MERMAID_PATH
+        board.MERMAID_PATH = "/nonexistent/mermaid.min.js"
+        try:
+            self.assertEqual(self.page("/static/mermaid.min.js")[0], 404)
+        finally:
+            board.MERMAID_PATH = old
+
+    def test_static_mermaid_served_when_present(self):
+        f = os.path.join(d, "m.js")
+        open(f, "w").write("window.mermaid=1;")
+        old = board.MERMAID_PATH
+        board.MERMAID_PATH = f
+        try:
+            st, body, hdr = self.page("/static/mermaid.min.js")
+            self.assertEqual((st, body), (200, "window.mermaid=1;"))
+            self.assertIn("javascript", hdr.get("Content-Type", ""))
+        finally:
+            board.MERMAID_PATH = old
+
+    def test_csp_has_self_script(self):
+        hdr = self.page("/p/demo")[2]
+        csp = hdr.get("Content-Security-Policy", "")
+        self.assertIn("'self'; form-action", csp)
+        self.assertIn(board.MERMAID_SHA, csp)
+
 
 if __name__ == "__main__":
     unittest.main()
