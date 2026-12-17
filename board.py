@@ -3929,6 +3929,33 @@ def q_foot(q):
     return "agenten er blokkert til du svarer"
 
 
+def default_button(q, back):
+    """The one press that answers a question with its own default — the agents are told
+    to make the default what they recommend, so this is "I agree". The label carries the
+    exact answer, and the route takes it from the row, not from the form, so the button
+    can never answer something other than what it says."""
+    q = dict(q)
+    if not q.get("default_answer") or q.get("status") not in ("open", "defaulted"):
+        return ""
+    d = q["default_answer"]
+    label = d if len(d) <= 60 else d[:59] + "\u2026"
+    return ("<form method=post action='/q/%s/default' class='m-0'>"
+            "<input type=hidden name=back value='%s'>"
+            "<button class='btn btn-primary min-h-11'>Bruk standardsvar: \u00ab%s\u00bb</button>"
+            "</form>" % (escape(q["id"]), escape(back), escape(label)))
+
+
+def question_default(qid, b):
+    human_only(b, "answering with the default")
+    q = db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
+    if not q:
+        raise Err(404, "unknown question %s" % qid)
+    if not q["default_answer"]:
+        raise Err(400, "%s has no default answer" % qid)
+    question_answer(qid, q["default_answer"], HUMAN, "", b)
+    return {"id": qid, "answer": q["default_answer"]}
+
+
 def waiting_q(q):
     """One open question, on the card of the task it blocks. The warning edge is the
     board's mark for 'this is a human's job' — the same one q_card uses on /status."""
@@ -3989,7 +4016,7 @@ def q_card(q, answer=None, known=None):
             "<dl class='mb-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-sm'>"
             "<dt class='%s'>kind<dd>%s<dt class='%s'>task<dd class='%s'>%s"
             "<dt class='%s'>asked<dd>%s%s</dl>"
-            "<div class='md'>%s</div></div>" % (
+            "<div class='md'>%s</div>%s</div>" % (
                 LINK, MONO, escape(q["id"]), escape(q["id"]),
                 " <span class='badge badge-sm badge-warning'>board answered</span>"
                 if answer is not None else "",
@@ -3998,7 +4025,10 @@ def q_card(q, answer=None, known=None):
                 DIM, when(q.get("created")) or "—",
                 ("<dt class='%s'>board's answer<dd>%s" % (DIM, escape(answer)))
                 if answer is not None else "",
-                md(q["text"])))
+                md(q["text"]),
+                "<div class='mt-3'>%s</div>" % default_button(
+                    q, "/status?project=" + urllib.parse.quote(q.get("project") or ""))
+                if default_button(q, "/") else ""))
 
 
 def rail(s):
@@ -4855,6 +4885,7 @@ def html_question(qid, token="", human=False):
         <div class='mt-5 max-w-[42rem] rounded-box border border-base-300 border-l-4
           border-l-warning bg-base-200 p-4'>
           <div class='md md-lead'>%s</div>
+          <div class='mt-4'>%s</div>
           <form class='mt-4' method=post action='/q/%s/answer'>
             <div class='flex flex-wrap gap-3'>%s</div>
             <label class='%s' for=freetext>Or answer in your own words</label>
@@ -4866,7 +4897,7 @@ def html_question(qid, token="", human=False):
         # project name with & or < was then double-escaped and shown as "A&amp;amp;B" in
         # the browser. Project names are not validated, so it really can happen.
         head(q["project"], "<span class='%s text-xs'>%s</span>" % (DIM, back), human=human),
-        md(q["text"], number=False), qid, opts, LBL, foot,
+        md(q["text"], number=False), default_button(q, "/q/" + qid), qid, opts, LBL, foot,
         cmd_list([{"cmd": c, "why": qid, "by": q["asked_by"]}
                   for c in stored_cmds(jl(q["cmds"], []))], number=False),
         back_btn,
@@ -5029,6 +5060,9 @@ UI_POST = [
          m.group(1), HUMAN, dict(b, **{k: b.get(k, "") for k in PLAN_FIELDS})))[1],
      lambda b, res: back_to(b, "/t/" + urllib.parse.quote(res.get("id", "")))),
     (r"/t/([^/]+)/done$", owner_done, proj_back),
+    (r"/q/([^/]+)/default$",
+     lambda m, b, q: question_default(m.group(1), b),
+     lambda b, res: back_to(b, "/q/" + urllib.parse.quote(res.get("id", "")))),
     (r"/t/([^/]+)/checkoff$", owner_checkoff, after_checkoff),
     (r"/t/([^/]+)/patch$",
      lambda m, b, q: task_patch(m.group(1), actor_h(q, b), b),
