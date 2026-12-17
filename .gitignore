@@ -15,3 +15,4 @@ simplify-rules.yml
 # different Tailwind/daisyUI patch and therefore a different board.css — and the diff is
 # minified onto one line, i.e. unreadable. The lockfile is what makes "reproducible" true.
 .superpowers/
+ui/.dev/

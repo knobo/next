@@ -3546,6 +3546,21 @@ def focus_data(project, milestone=None):
             blockers.append({"kind": "grant", "id": t["id"], "title": t["title"], "agent": a["id"],
                              "grant": missing[0], "unblocks": 1 + waiters.get(t["id"], 0),
                              "priority": prio(t), "task_row": t, "agent_row": a})
+    # An agent without the grant cannot claim the task at all, so the usual shape is an
+    # OPEN task nobody alive may take. Offer the grant to the agent seen most recently.
+    live = sorted((a for a in agents if a["alive"]), key=lambda a: a["row"].get("last_seen") or "",
+                  reverse=True)
+    for t in p["tasks"]:
+        need = jl(t.get("needs_grants"))
+        if t["status"] != "open" or not need or not live:
+            continue
+        if any(set(need) <= set(a["grants"]) for a in live):
+            continue
+        a = live[0]
+        blockers.append({"kind": "grant", "id": t["id"], "title": t["title"], "agent": a["id"],
+                         "grant": next(g for g in need if g not in a["grants"]),
+                         "unblocks": 1 + waiters.get(t["id"], 0), "priority": prio(t),
+                         "task_row": t, "agent_row": a["row"]})
     notes = blocked_notes(project, [t["id"] for t in p["tasks"] if t["status"] == "blocked"])
     for t in p["tasks"]:
         if t["status"] == "blocked" and NEEDS_HUMAN.match(notes.get(t["id"], "")):

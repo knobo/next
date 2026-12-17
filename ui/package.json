@@ -6,7 +6,8 @@
   "type": "commonjs",
   "scripts": {
     "build": "./build.sh",
-    "verify": "./verify.sh"
+    "verify": "./verify.sh",
+    "dev": "./dev.sh"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.3",

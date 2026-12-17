@@ -214,6 +214,20 @@ class Focus(unittest.TestCase):
         g = [b for b in self.fd(p)["blockers"] if b["kind"] == "grant"]
         self.assertEqual([(b["agent"], b["grant"]) for b in g], [(aid, "merge")])
 
+    def test_open_task_no_agent_can_take_blocks_on_grant(self):
+        p = self.proj()
+        t = add_task(project=p, status="open", needs_grants=["merge"])
+        aid = self.add_agent(p, None)
+        g = [b for b in self.fd(p)["blockers"] if b["kind"] == "grant"]
+        self.assertEqual([(b["id"], b["agent"], b["grant"]) for b in g], [(t, aid, "merge")])
+
+    def test_open_task_some_agent_can_take_is_not_a_blocker(self):
+        p = self.proj()
+        add_task(project=p, status="open", needs_grants=["merge"])
+        aid = self.add_agent(p, None)
+        sql("INSERT INTO grants (agent, project, grant_name) VALUES (?,?,?)", (aid, p, "merge"))
+        self.assertEqual([b for b in self.fd(p)["blockers"] if b["kind"] == "grant"], [])
+
     def test_human_task_others_wait_on_blocks_with_count(self):
         p = self.proj()
         h = add_task(project=p, human=1)
