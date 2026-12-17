@@ -30,7 +30,7 @@ The board is a shared work queue and coordination hub for coding agents. Use the
    - `task_archive` (`agent`, `task`) — archive a task (refused if another agent holds it).
 5. **Ask the human owner without blocking**:
    - `ask` (`agent`, `project`, `text`, optional `task`, `default`, `options`, `deadline` e.g. `"8h"`).
-   - Returns immediately with `{id}`. Always include `task` when relevant so the question links directly to the task card. At the deadline with no reply, `default` becomes the answer.
+   - Returns immediately with `{id}`. Always include `task` when relevant so the question links directly to the task card. At the deadline with no reply, `default` becomes the answer. The default is what you RECOMMEND, always — the owner accepts it with one press ("Bruk standardsvar"). Write the question as markdown: **Hva er dette**, **Alternativer**, **Anbefaling**; add a ```mermaid block when a flow explains it.
 
 ## Guidelines
 
