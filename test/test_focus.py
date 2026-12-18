@@ -353,6 +353,16 @@ class Focus(unittest.TestCase):
         self.assertIn("/static/mermaid.min.js", board.page("x", board.md("```mermaid\nA-->B\n```")))
         self.assertNotIn("/static/mermaid.min.js", board.page("x", "plain"))
 
+    def test_mermaid_url_changes_with_the_file(self):
+        # The file is cached for a year, so a new mermaid must get a new URL.
+        import hashlib
+        try:
+            want = hashlib.sha256(open(board.MERMAID_PATH, "rb").read()).hexdigest()[:12]
+        except OSError:
+            want = "none"
+        self.assertIn("/static/mermaid.min.js?v=" + want,
+                      board.page("x", board.md("```mermaid\nA-->B\n```")))
+
     def test_static_mermaid_404_when_missing(self):
         old = board.MERMAID_PATH
         board.MERMAID_PATH = "/nonexistent/mermaid.min.js"

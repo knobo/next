@@ -3262,7 +3262,13 @@ document.addEventListener('DOMContentLoaded',function(){
 """
 MERMAID_SHA = "'sha256-%s'" % base64.b64encode(
     hashlib.sha256(MERMAID_INIT_JS.encode()).digest()).decode()
-MERMAID_TAGS = ("<script src='/static/mermaid.min.js' defer></script>"
+try:  # read once at start: the initContainer has fetched the file before board.py runs
+    with open(MERMAID_PATH, "rb") as _f:
+        MERMAID_VER = hashlib.sha256(_f.read()).hexdigest()[:12]
+except OSError:
+    MERMAID_VER = "none"
+# The file is cached for a year, so the URL carries its hash: a new mermaid is a new URL.
+MERMAID_TAGS = ("<script src='/static/mermaid.min.js?v=%s' defer></script>" % MERMAID_VER +
                 "<script>%s</script>" % MERMAID_INIT_JS)
 
 

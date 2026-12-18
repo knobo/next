@@ -69,8 +69,8 @@ spec:
             - -c
             - |
               import hashlib, urllib.request
-              url = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"
-              want = "a43bc1afd446f9c4cc66ac5dd45d02e8d65e26fc5344ec0ef787f88d6ddb6f9e"
+              url = "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist/mermaid.min.js"
+              want = "bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5"
               try:
                   b = urllib.request.urlopen(url, timeout=60).read()
               except Exception as e:  # CDN down or egress closed: start without diagrams
