@@ -15,5 +15,8 @@
     "dompurify": "^3.4.17",
     "image-size": "^2.0.4",
     "monaco-editor": "^0.57.0"
+  },
+  "devDependencies": {
+    "@slidev/addon-comark": "^53.5.1"
   }
 }
