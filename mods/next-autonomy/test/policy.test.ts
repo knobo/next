@@ -375,3 +375,25 @@ test('review 4: absolute paths cannot use `..` (symlinks resolve it differently 
 test('review 4: label/env removals are not targets (regression)', async () => {
   await approved(['kubectl --context default -n queue label deploy/x foo-', 'kubectl --context default -n queue set env deploy/x FOO-', 'kubectl --context default -n queue label deploy/x app.kubernetes.io/name=x'])
 })
+
+// ---- review of the port (2026-12-19) ----------------------------------------
+
+test('review 5: the main push goes to mainRemote only, the remote the gate checked (R5-1)', async () => {
+  await approved([`git -C ${MERGE} push origin HEAD:main`])
+  await refused([`git -C ${MERGE} push forgejo HEAD:main`])
+})
+
+test('review 5: a deploy to any env but dev is refused, whatever it is called (R5-3)', async () => {
+  await refused(['board task deploy T-5 --env live', 'board task deploy T-5 --env=eu', 'board task deploy T-5 -e main'])
+  await approved(['board task deploy T-5 --env dev', 'board task deploy T-5'])
+})
+
+test('review 5: HEAD~n is a fine operand for rebase, merge and cherry-pick (R5-4)', async () => {
+  await approved(['git cherry-pick HEAD~1', 'git rebase HEAD~2'])
+})
+
+test('review 5: an empty list option is a setting, not a missing one (R5-6)', () => {
+  expect(makeCfg({ devWriteNamespaces: '' }).devWriteNamespaces.size).toBe(0)
+  expect(makeCfg({ remotes: '' }).remotes.size).toBe(0)
+  expect(makeCfg({}).remotes.has('origin')).toBe(true)
+})

@@ -26,8 +26,11 @@ export const DEFAULTS = {
   prodGateFile: '/home/knobo/.claude/next-prod-gate',
 }
 
+const LISTS = new Set<keyof typeof DEFAULTS>(['devWriteNamespaces', 'remotes'])
+
 export function makeCfg(o: Readonly<Record<string, unknown>> = {}): Cfg {
-  const s = (k: keyof typeof DEFAULTS) => (typeof o[k] === 'string' && o[k] !== '' ? (o[k] as string) : DEFAULTS[k])
+  // An empty string is a real setting for the list options (it clears them); only a missing key falls back.
+  const s = (k: keyof typeof DEFAULTS) => (typeof o[k] === 'string' && (o[k] !== '' || LISTS.has(k)) ? (o[k] as string) : DEFAULTS[k])
   return {
     progRoot: s('progRoot').replace(/\/?$/, '/'),
     devContext: s('devContext'),
@@ -173,7 +176,7 @@ function ok(reason: string): Verdict {
 }
 
 const isNum = (t: string) => /^\d+$/.test(t)
-const OPERAND = /^[\w.:/,@=%+-]+$/
+const OPERAND = /^[\w.:/,@=%+~-]+$/
 const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k)
 
 // Normalise a path (no `..` escapes) without Node's `path`.
@@ -301,7 +304,7 @@ const GIT_READ: Record<string, Flags> = {
 }
 const BRANCH_LIST: Flags = { '-a': 'b', '-r': 'b', '-v': 'b', '-vv': 'b', '--list': 'b', '--show-current': 'b', '--merged': 'a', '--no-merged': 'a' }
 const BRANCH_NAME = /^[\w][\w./-]*$/
-const TAGLIKE = /^(refs\/)?tags\/|^v/
+const TAGLIKE = /^(refs\/)?tags\/|^v/ // any v-prefix: a push cannot tell a tag from a branch, so it fails closed
 
 async function git(argv: string[], env: Env, cfg: Cfg, segCount: number, cdSeen: boolean): Promise<R> {
   let i = 1
@@ -322,6 +325,7 @@ async function git(argv: string[], env: Env, cfg: Cfg, segCount: number, cdSeen:
   if (sub === 'diff') {
     // outside a work tree `git diff a b` compares two arbitrary files: it must run inside a repo,
     // in the directory we can check (so not after a `cd`)
+    // shortcut: without -C this trusts the session cwd, which a subagent's shell may not share; require -C if that bites
     if ((dir === null && cdSeen) || !(await env.inRepo(dir ?? (await env.cwd())))) return 'ask'
     if (args.some(t => t.startsWith('/'))) return 'ask' // with two paths git may switch to --no-index and read any file
   }
@@ -390,6 +394,7 @@ async function git(argv: string[], env: Env, cfg: Cfg, segCount: number, cdSeen:
     if (args[0] === 'list' && args.length === 1) return ok('git worktree list')
     if (args[0] === 'prune' && args.length === 1) return ok('git worktree prune')
     // relative paths are resolved against -C or the session cwd, which a `cd` before this segment would change
+    // shortcut: without -C this trusts the session cwd, which a subagent's shell may not share; require -C if that bites
     const base = dir ?? (await env.cwd())
     const resolve = (p: string) => (p.startsWith('/') ? p : normPath(base + '/' + p)) // base is a real path, so textual `..` is right here
     const pathFine = (p: string) => (p.startsWith('/') || !cdSeen) && underRoot(resolve(p), cfg)
@@ -432,6 +437,8 @@ async function git(argv: string[], env: Env, cfg: Cfg, segCount: number, cdSeen:
   }
   if (prod && !(await env.prodOpen())) return 'ask'
   if (needGate) {
+    // The gate checks `<mainRemote>/main` and `<mainRemote>/task/T-n`, so the push must go to that remote.
+    if (remote !== cfg.mainRemote) return 'ask'
     // The session cwd is not reliable (a subagent's shell may sit elsewhere), so the push must name
     // the repo itself: `git -C <merge worktree> push origin HEAD:main`, as the only segment.
     if (dir === null || segCount !== 1 || refs.length !== 1 || !cfg.mergeWorktree.test(dir)) return 'ask'
@@ -569,6 +576,9 @@ const BOARD_TOP = new Set(['status', 'inbox', 'heartbeat', 'finished', 'gate', '
 
 function board(argv: string[]): R {
   if (argv.some(t => /prod/i.test(t) || /^--human/.test(t))) return 'ask' // prod deploy goes through the prod gate, human flags are not ours
+  // any other environment than dev is not ours either, whatever it is called (`live`, `eu` ...)
+  const e = argv.findIndex(t => t === '--env' || t === '-e' || t.startsWith('--env='))
+  if (e >= 0 && (argv[e].startsWith('--env=') ? argv[e].slice(6) : argv[e + 1]) !== 'dev') return 'ask'
   const [, a, b] = argv
   if (BOARD_TOP.has(a)) return ok('board ' + a)
   if (a === 'task' && BOARD_TASK.has(b)) return ok('board task ' + b)
