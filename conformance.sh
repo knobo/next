@@ -3467,6 +3467,143 @@ kill $KCPID 2>/dev/null; wait $KCPID 2>/dev/null
 kill $P3PID 2>/dev/null
 fi
 
+echo "== board start: model from --model or transcript, never guessed (T-2067) =="
+# 1. POST /agents without model works for a brand new agent (model stays null).
+NM=$(api POST /agents '{"project":"demo","harness":"claude-code","host":"host-nm","session":"t2067-nomodel"}')
+NMID=$(jq -r .id <<<"$NM")
+check "POST /agents without model works for a brand new agent" "$NM" '.id and .project=="demo"'
+check "brand new agent without model has model == null on the board" \
+  "$(api GET '/status?project=demo')" \
+  '[.projects[0].agents[]|select(.id=="'"$NMID"'")][0].model == null'
+api POST "/agents/$NMID/finished" '{"reason":"conformance"}' >/dev/null
+
+T2067_HOME="$TMP/t2067-home"
+T2067_CACHE="$TMP/t2067-cache"
+mkdir -p "$T2067_HOME/.claude-work/projects/myproj" "$T2067_CACHE"
+# Transcript with older sonnet, malformed JSONL, main-thread opus, sidechain haiku,
+# <synthetic>, and a truncated trailing line — must pick claude-opus-4-6.
+cat > "$T2067_HOME/.claude-work/projects/myproj/t2067-opus.jsonl" <<'JSONL'
+{"type":"assistant","message":{"model":"claude-sonnet-4-6"}}
+not valid json {{{
+123
+{"message":"not-an-object"}
+{"type":"assistant","message":{"model":"claude-opus-4-6"}}
+{"type":"assistant","isSidechain":true,"message":{"model":"claude-haiku-4-5"}}
+{"type":"assistant","message":{"model":"<synthetic>"}}
+{"truncated":
+JSONL
+cp "$T2067_HOME/.claude-work/projects/myproj/t2067-opus.jsonl" \
+   "$T2067_HOME/.claude-work/projects/myproj/t2067-override.jsonl"
+
+# 2. Transcript with opus -> registered as opus, skipping isSidechain and <synthetic>.
+S_OPUS=$(cd "$CLIDIR" && env -u BOARD_HARNESS -u BOARD_SESSION \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" CLAUDE_CODE_SESSION_ID=t2067-opus \
+  board start implementer 2>"$TMP/t2067-opus.err")
+S_OPUS_ID=$(jq -r .agent <<<"$S_OPUS")
+check "board start reads model from transcript (skipping isSidechain, <synthetic>, bad JSONL)" "$S_OPUS" \
+  '.model=="claude-opus-4-6"'
+check "transcript model is registered on the board" "$(api GET '/status?project=demo')" \
+  '[.projects[0].agents[]|select(.id=="'"$S_OPUS_ID"'")][0].model == "claude-opus-4-6"'
+[ ! -s "$TMP/t2067-opus.err" ] \
+  && ok "board start with transcript model writes no warning to stderr" \
+  || no "board start with transcript model wrote to stderr" "$(cat "$TMP/t2067-opus.err")"
+
+# 3. --model wins over transcript.
+S_OVR=$(cd "$CLIDIR" && env -u BOARD_HARNESS -u BOARD_SESSION \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" CLAUDE_CODE_SESSION_ID=t2067-override \
+  board start implementer --model claude-sonnet-4-6 2>"$TMP/t2067-ovr.err")
+S_OVR_ID=$(jq -r .agent <<<"$S_OVR")
+check "--model wins over transcript" "$S_OVR" '.model=="claude-sonnet-4-6"'
+check "--model override is registered on the board" "$(api GET '/status?project=demo')" \
+  '[.projects[0].agents[]|select(.id=="'"$S_OVR_ID"'")][0].model == "claude-sonnet-4-6"'
+
+# 4a. Without transcript -> no guessing for claude-code, warns on stderr, model stays null.
+S_NONE=$(cd "$CLIDIR" && env -u BOARD_HARNESS -u BOARD_SESSION \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" CLAUDE_CODE_SESSION_ID=t2067-missing \
+  board start implementer 2>"$TMP/t2067-none.err")
+S_NONE_ID=$(jq -r .agent <<<"$S_NONE")
+check "without transcript, claude-code does not guess sonnet (JSON model is null)" "$S_NONE" '.model==null'
+check "without transcript, board stores model == null (not guessed)" "$(api GET '/status?project=demo')" \
+  '[.projects[0].agents[]|select(.id=="'"$S_NONE_ID"'")][0].model == null'
+[ -s "$TMP/t2067-none.err" ] \
+  && ok "without transcript, board start warns on stderr" \
+  || no "without transcript, board start was silent on stderr" ""
+
+# 4b. Non-claude harness without --model does not guess either.
+S_CX=$(cd "$CLIDIR" && env -u CLAUDE_CODE_SESSION_ID \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" BOARD_HARNESS=codex BOARD_SESSION=t2067-codex \
+  board start implementer 2>"$TMP/t2067-cx.err")
+S_CX_ID=$(jq -r .agent <<<"$S_CX")
+check "non-claude harness without --model does not guess (JSON model is null)" "$S_CX" '.model==null'
+check "non-claude harness without --model stores model == null on the board" "$(api GET '/status?project=demo')" \
+  '[.projects[0].agents[]|select(.id=="'"$S_CX_ID"'")][0].model == null'
+[ -s "$TMP/t2067-cx.err" ] \
+  && ok "non-claude harness without --model warns on stderr" \
+  || no "non-claude harness without --model was silent on stderr" ""
+
+# 4c. A model already stored on the board (e.g. via heartbeat) is preserved when start has no transcript.
+api POST "/agents/$S_NONE_ID/heartbeat" '{"model":"claude-opus-4-6"}' >/dev/null
+S_KEEP=$(cd "$CLIDIR" && env -u BOARD_HARNESS -u BOARD_SESSION \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" CLAUDE_CODE_SESSION_ID=t2067-missing \
+  board start implementer 2>"$TMP/t2067-keep.err")
+check "re-running start without transcript preserves previously stored model on the board" \
+  "$(api GET '/status?project=demo')" \
+  '[.projects[0].agents[]|select(.id=="'"$S_NONE_ID"'")][0].model == "claude-opus-4-6"'
+check "re-running start without transcript reports the board's stored model in JSON" "$S_KEEP" \
+  '.model=="claude-opus-4-6"'
+[ -s "$TMP/t2067-keep.err" ] \
+  && ok "re-running start without transcript still warns on stderr" \
+  || no "re-running start without transcript was silent on stderr" ""
+
+# 5. --sh outputs MODEL (from transcript, from stored board model, empty, and safe single-quote escaping).
+S_SH=$(cd "$CLIDIR" && env -u BOARD_HARNESS -u BOARD_SESSION \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" CLAUDE_CODE_SESSION_ID=t2067-opus \
+  board start implementer --sh 2>"$TMP/t2067-sh.err")
+grep -qxF "MODEL='claude-opus-4-6'" <<<"$S_SH" \
+  && ok "--sh outputs MODEL='claude-opus-4-6' for opus transcript" \
+  || no "--sh outputs MODEL='claude-opus-4-6' for opus transcript" "$S_SH"
+SH_EVAL=$(bash -c 'eval "$1"; printf "%s" "$MODEL"' _ "$S_SH")
+[ "$SH_EVAL" = "claude-opus-4-6" ] \
+  && ok "eval of --sh sets MODEL to the registered model" \
+  || no "eval of --sh did not set MODEL" "$SH_EVAL"
+
+S_SH_KEEP=$(cd "$CLIDIR" && env -u BOARD_HARNESS -u BOARD_SESSION \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" CLAUDE_CODE_SESSION_ID=t2067-missing \
+  board start implementer --sh 2>/dev/null)
+SH_KEEP_EVAL=$(bash -c 'eval "$1"; printf "%s" "$MODEL"' _ "$S_SH_KEEP")
+[ "$SH_KEEP_EVAL" = "claude-opus-4-6" ] \
+  && ok "--sh reflects previously stored model on the board" \
+  || no "--sh did not reflect stored model" "$SH_KEEP_EVAL ($S_SH_KEEP)"
+
+S_SH_EMPTY=$(cd "$CLIDIR" && env -u BOARD_HARNESS -u BOARD_SESSION \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" CLAUDE_CODE_SESSION_ID=t2067-empty-sh \
+  board start implementer --sh 2>/dev/null)
+S_SH_EMPTY_ID=$(bash -c 'eval "$1"; printf "%s" "$BOARD_AGENT_ID"' _ "$S_SH_EMPTY")
+grep -qxF "MODEL=''" <<<"$S_SH_EMPTY" \
+  && ok "--sh outputs MODEL='' when no model is known" \
+  || no "--sh outputs MODEL='' when no model is known" "$S_SH_EMPTY"
+
+S_SH_Q=$(cd "$CLIDIR" && env -u CLAUDE_CODE_SESSION_ID \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" BOARD_HARNESS=codex BOARD_SESSION=t2067-quote \
+  board start implementer --model "o'pus" --sh 2>/dev/null)
+S_SH_Q_ID=$(bash -c 'eval "$1"; printf "%s" "$BOARD_AGENT_ID"' _ "$S_SH_Q")
+SH_Q_EVAL=$(bash -c 'eval "$1"; printf "%s" "$MODEL"' _ "$S_SH_Q")
+[ "$SH_Q_EVAL" = "o'pus" ] \
+  && ok "--sh safely quotes single quotes in MODEL" \
+  || no "--sh single quote escaping failed" "$SH_Q_EVAL ($S_SH_Q)"
+
+# Invalid CLAUDE_CODE_SESSION_ID with '/' is guarded cleanly (no path traversal / glob error).
+S_SLASH=$(cd "$CLIDIR" && env -u BOARD_HARNESS \
+  HOME="$T2067_HOME" BOARD_CACHE="$T2067_CACHE" BOARD_SESSION=t2067-slash \
+  CLAUDE_CODE_SESSION_ID="../t2067-opus" \
+  board start implementer 2>"$TMP/t2067-slash.err")
+S_SLASH_ID=$(jq -r .agent <<<"$S_SLASH")
+check "CLAUDE_CODE_SESSION_ID containing '/' is ignored cleanly" "$S_SLASH" '.model==null'
+
+for _id in "$S_OPUS_ID" "$S_OVR_ID" "$S_NONE_ID" "$S_CX_ID" "$S_SH_EMPTY_ID" "$S_SH_Q_ID" "$S_SLASH_ID"; do
+  [ -n "$_id" ] && [ "$_id" != "null" ] && api POST "/agents/$_id/finished" '{"reason":"conformance"}' >/dev/null
+done
+
 printf 'PASS %d  FAIL %d\n' "$PASS" "$FAIL"
 [ "$OWN_SERVER" = 1 ] && [ "$FAIL" -gt 0 ] && { echo "--- server log ---"; tail -20 "$TMP/log"; }
 exit $((FAIL > 0))

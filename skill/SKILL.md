@@ -10,7 +10,7 @@ Role ≠ coordinator → read `reference/roles.md`; the loop is the same, only w
 
 ## Start
 
-1. One-step bootstrap: `eval "$(board start --sh [role])"` (or parse `board start [role]`) → runs project detection, capability probing, agent registration, role claim (coordinator with automatic fallback to implementer on 409), stop rule checks, and task discovery in ONE subsecond command.
+1. One-step bootstrap: `eval "$(board start --sh [role])"` (or parse `board start [role]`) → runs project detection, capability probing, agent registration, role claim (coordinator with automatic fallback to implementer on 409), stop rule checks, and task discovery in ONE subsecond command. Compare `MODEL` against the model you are actually running; if empty or mismatched, re-run `board start --model <actual> [role]`.
    Alternatively step-by-step: `eval "$(board project detect)"` → ROOT PROJECT PHASE ENTRY REPOS FORGE_KIND ONBOARDING. No manifest or `$MANIFEST_WARN` → STOP and say `board project init` in the project root; do not create it yourself, `phase` decides the merge gate.
 2. **Context budget rule: NEVER read `$ONBOARDING` directly into the coordinator/orchestrator context** (that permanently burns 10k–30k tokens!). If you must check tightened rules on start, dispatch a temporary research subagent (`invoke_subagent` / `Agent`) to summarize them in ≤5 lines. Otherwise pass `$ONBOARDING` to the implementer subagent in step 6 — implementation rules stay in the worker's context budget.
 3. Role: already handled by `board start` (or `board role pin <role> --me` / `board role claim coordinator`).
