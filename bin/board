@@ -160,6 +160,30 @@ agent_id() {
   cat "$CACHE_ROOT/agent" 2>/dev/null
 }
 
+sh_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+
+# Read the last main-thread assistant model from a Claude Code session transcript.
+# Never guesses: skips sidechains, <synthetic>, and malformed/truncated JSONL lines.
+transcript_model() {
+  local sid="${1:-}" f best=""
+  [ -n "${HOME:-}" ] || return 0
+  [[ "$sid" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
+  (
+    shopt -s nullglob
+    for f in "$HOME"/.claude*/projects/*/"$sid.jsonl"; do
+      [ -f "$f" ] && [ -r "$f" ] || continue
+      if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best="$f"; fi
+    done
+    [ -n "$best" ] || exit 0
+    jq -Rr 'fromjson?
+            | select(type == "object" and (.isSidechain != true))
+            | .message? | select(type == "object")
+            | .model? | select(type == "string" and length > 0 and . != "<synthetic>"
+                               and (contains("\n") | not) and (contains("\r") | not))' \
+      "$best" 2>/dev/null | tail -n 1
+  )
+}
+
 # ---- flag parsing: --foo bar --no-merge  ->  {"foo":"bar","no_merge":true} ----
 LIST_KEYS='["capabilities","requires","needs_grants","touches","options","cap","after"]'
 POS=(); JQARGS=(); CMDS=()
@@ -423,15 +447,12 @@ start)
   }
   [ -n "${BOARD_HARNESS:-}" ] || die "could not work out which harness this is — set BOARD_HARNESS (claude-code|antigravity|grok|codex)."
 
-  model=$(jq -r '.model // empty' <<<"$(body)")
+  model=$(jq -r '(.model // empty) | strings' <<<"$(body)")
+  if [ -z "$model" ] && [ "$BOARD_HARNESS" = "claude-code" ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    model=$(transcript_model "$CLAUDE_CODE_SESSION_ID")
+  fi
   if [ -z "$model" ]; then
-    case "$BOARD_HARNESS" in
-      antigravity) model="gemini-3.8-flash" ;;
-      claude-code) model="sonnet" ;;
-      grok)        model="grok" ;;
-      codex)       model="codex" ;;
-      *)           model="unknown" ;;
-    esac
+    echo "board: model unknown — omitting model from registration (pass --model <model> to set it)" >&2
   fi
 
   m=$("$MANIFEST" 2>/dev/null) || m=
@@ -441,7 +462,8 @@ start)
   caps_str=$("$0" probe)
   b=$(body harness "$BOARD_HARNESS" host "$(hostname -s)" \
            session "${BOARD_SESSION:-}" project "$proj" model "$model" cap "$caps_str" \
-           account "${BOARD_ACCOUNT:-}")
+           account "${BOARD_ACCOUNT:-}" \
+      | jq -c 'if (.model | type) == "string" and (.model | length) > 0 then . else del(.model) end')
   r=$(req POST /agents "$b") || { echo "$r"; exit 1; }
   aid=$(jq -r .id <<<"$r"); sess=$(jq -r '.session // empty' <<<"$b")
   echo "$aid" > "$CACHE/agent"
@@ -459,6 +481,8 @@ start)
 
   status_me=$(req GET "/status?project=$proj")
   agent_row=$(jq -c --arg a "$aid" '[.projects[0].agents[]? | select(.id == $a)][0] // {}' <<<"$status_me")
+  board_model=$(jq -r '(.model // empty) | strings' <<<"$agent_row")
+  [ -n "$board_model" ] && model="$board_model"
   stop_reason=$(jq -r '.stop // empty' <<<"$agent_row")
   [ -z "$stop_reason" ] && stop_reason=$(jq -r '.projects[0].stop // empty' <<<"$status_me")
 
@@ -471,15 +495,16 @@ start)
   fi
 
   if jq -e '.sh' >/dev/null 2>&1 <<<"$(body)"; then
-    echo "ROOT='$ROOT'"
-    echo "PROJECT='$proj'"
-    echo "PHASE='$PHASE'"
-    echo "BOARD_AGENT_ID='$aid'"
-    echo "ROLE='$actual_role'"
-    echo "STOP='${stop_reason:-}'"
-    echo "ONBOARDING='${ONBOARDING:-}'"
+    echo "ROOT=$(sh_quote "$ROOT")"
+    echo "PROJECT=$(sh_quote "$proj")"
+    echo "PHASE=$(sh_quote "$PHASE")"
+    echo "BOARD_AGENT_ID=$(sh_quote "$aid")"
+    echo "MODEL=$(sh_quote "$model")"
+    echo "ROLE=$(sh_quote "$actual_role")"
+    echo "STOP=$(sh_quote "${stop_reason:-}")"
+    echo "ONBOARDING=$(sh_quote "${ONBOARDING:-}")"
     tid=$(jq -r '.id // empty' <<<"$next_task")
-    echo "NEXT_TASK_ID='$tid'"
+    echo "NEXT_TASK_ID=$(sh_quote "$tid")"
   else
     jq -nc \
       --arg root "$ROOT" \
@@ -493,7 +518,7 @@ start)
       --arg onboarding "${ONBOARDING:-}" \
       --argjson inbox "$inbox_res" \
       --argjson task "$next_task" \
-      '{root:$root, project:$proj, phase:$phase, agent:$aid, harness:$harness, model:$model, role:$role, stop:(if $stop=="" then null else $stop end), onboarding:(if $onboarding=="" then null else $onboarding end), inbox:$inbox, next_task:$task}'
+      '{root:$root, project:$proj, phase:$phase, agent:$aid, harness:$harness, model:(if $model=="" then null else $model end), role:$role, stop:(if $stop=="" then null else $stop end), onboarding:(if $onboarding=="" then null else $onboarding end), inbox:$inbox, next_task:$task}'
   fi ;;
 
 register)
