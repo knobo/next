@@ -39,10 +39,11 @@ PORT="${BOARD_PORT:-$(python3 -c "import socket;s=socket.socket();s.bind((\"\",0
 # The tests that play the human (answering questions, pinning roles) must PROVE they are
 # the human: `by: <human>` is no longer enough, that is the whole point of the human token.
 HUMAN_TOKEN="${BOARD_HUMAN_TOKEN:-human-conformance}"
-TMP=$(mktemp -d); trap 'kill ${BOARD_PID:-0} 2>/dev/null; kill ${NTFY_PID:-0} 2>/dev/null; rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d); trap 'kill ${BOARD_PID:-0} 2>/dev/null; kill ${NTFY_PID:-0} 2>/dev/null; [ -n "${CPID:-}" ] && kill "$CPID" 2>/dev/null; rm -rf "$TMP"' EXIT
 OWN_SERVER=0
 NTFY_PID=
 BOARD_PID=
+CPID=
 
 if [ -n "$TARGET" ]; then
   # Against a real board the token has to be right. Falls back to `pass`, and says so
@@ -1257,6 +1258,29 @@ if [ "$OWN_SERVER" = 1 ]; then
     || ok "no ntfy errors in the pod log"
   check "ntfy_failures_since_success is 0 after successful push" \
     "$(api GET /status)" '.ntfy_failures_since_success==0'
+
+  # A push that can never be delivered must not vanish silently: point NTFY at a closed
+  # port (nothing listens there) and prove the failure counter moves.
+  read -r BADPORT CPORT < <(python3 -c 'import socket; s1,s2=socket.socket(),socket.socket(); s1.bind(("127.0.0.1",0)); s2.bind(("127.0.0.1",0)); print(s1.getsockname()[1], s2.getsockname()[1]); s1.close(); s2.close()')
+  CDIR="$TMP/ntfy-fail"; mkdir -p "$CDIR"
+  BOARD_DB="$CDIR/c.db" BOARD_TOKEN="$TOKEN" BOARD_HUMAN_TOKEN="$HUMAN_TOKEN" \
+    BOARD_POLICY="$TMP/policy.json" BOARD_PORT="$CPORT" BOARD_BASE_URL="http://localhost:$CPORT" \
+    BOARD_SOCKET_TIMEOUT=2 NTFY_URL="http://127.0.0.1:$BADPORT/board" NTFY_AUTH="" \
+    python3 board.py > "$CDIR/log" 2>&1 &
+  CPID=$!
+  for _ in $(seq 50); do curl -sf "http://localhost:$CPORT/healthz" >/dev/null && break; sleep .1; done
+  capi() { local m="$1" p="$2"; shift 2
+    curl -sS -m 5 -X "$m" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+      ${1:+-d "$1"} "http://localhost:$CPORT/api/v1$p"; }
+  capi POST /questions '{"agent":"x","project":"demo","text":"closed port canary","default":"no"}' >/dev/null
+  CSTATUS=""
+  for _ in $(seq 50); do
+    CSTATUS=$(capi GET /status)
+    jq -e '.ntfy_failures_since_success > 0' >/dev/null 2>&1 <<<"$CSTATUS" && break
+    sleep .1
+  done
+  check "ntfy against a closed port increments the failure counter" "$CSTATUS" '.ntfy_failures_since_success>0'
+  kill "$CPID" 2>/dev/null || true; wait "$CPID" 2>/dev/null || true; CPID=; rm -rf "$CDIR"
 fi
 
 # An absolute symlink points out of any worktree and into the primary checkout: the agent
