@@ -50,13 +50,16 @@
 	});
 
 	let deadCount = $derived(
-		projects.reduce(
-			(n, p) => n + p.agents.filter((a) => a.status === 'dead' || a.status === 'finished').length,
-			0
-		)
+		projects
+			.filter((p) => projectFilter === 'all' || p.name === projectFilter)
+			.reduce(
+				(n, p) => n + p.agents.filter((a) => a.status === 'dead' || a.status === 'finished').length,
+				0
+			)
 	);
 
 	async function cleanupAll() {
+		if (!isHuman || busyCleanup) return;
 		busyCleanup = true;
 		try {
 			const res = await api.cleanupAgents(projectFilter === 'all' ? undefined : projectFilter, '0');
@@ -89,7 +92,7 @@
 				<input type="checkbox" bind:checked={showDead} />
 				<span>Vis døde ({deadCount})</span>
 			</label>
-			{#if deadCount > 0}
+			{#if isHuman && deadCount > 0}
 				<button type="button" class="btn btn-sm" disabled={busyCleanup} onclick={cleanupAll}>
 					Rydd døde
 				</button>

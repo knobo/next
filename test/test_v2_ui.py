@@ -1,11 +1,15 @@
 import hashlib
 import base64
+import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -242,19 +246,129 @@ class TestV2ApiAndStatic(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("href='/v2/'", body)
 
+    def test_v2_missing_ui_dir_and_symlink_escape(self):
+        orig = board.UI_DIR
+        try:
+            # 1. Missing BOARD_UI_DIR -> 404
+            board.UI_DIR = os.path.join(self.ui_dir, "does-not-exist")
+            st, _, _ = self._raw("/v2/", token=HUMAN_TOK)
+            self.assertEqual(st, 404)
+
+            # 2. Symlink pointing outside BOARD_UI_DIR -> 403
+            with tempfile.TemporaryDirectory(prefix="board_v2_sym_") as tmp_ui:
+                with open(os.path.join(tmp_ui, "index.html"), "w") as f:
+                    f.write("<!doctype html><html><body>ok</body></html>")
+                os.symlink(os.path.join(ROOT, "board.py"), os.path.join(tmp_ui, "escape.py"))
+                board.UI_DIR = tmp_ui
+                st, _, body = self._raw("/v2/escape.py", token=HUMAN_TOK)
+                self.assertEqual(st, 403)
+                self.assertNotIn("def open_db", body)
+        finally:
+            board.UI_DIR = orig
+
+    def test_null_json_body_hardening(self):
+        def post_null(path, token):
+            req = urllib.request.Request(
+                self.base + path,
+                data=b"null",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with OPENER.open(req) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        self.assertEqual(post_null(f"/api/v1/questions/{self.q_id}/default", AGENT_TOK), 403)
+        self.assertIn(post_null(f"/api/v1/questions/{self.q_id}/default", HUMAN_TOK), (400, 403))
+        self.assertEqual(post_null(f"/api/v1/tasks/{self.task_id}/bump", AGENT_TOK), 403)
+        self.assertIn(post_null(f"/api/v1/tasks/{self.task_id}/bump", HUMAN_TOK), (400, 403))
+
+    def test_k8s_unpack_ui_initcontainer_script(self):
+        yaml_path = os.path.join(ROOT, "k8s", "board.yaml")
+        with open(yaml_path, "r", encoding="utf-8") as f:
+            yaml_txt = f.read()
+
+        m = re.search(
+            r"- name:\s*unpack-ui\b[^\n]*\n(?:[ \t]+[^\n]*\n)*?[ \t]+-\s*\|\n((?:[ \t]+[^\n]*\n)+?)(?=[ \t]*securityContext:)",
+            yaml_txt,
+        )
+        self.assertIsNotNone(m, "unpack-ui initContainer script not found in k8s/board.yaml")
+        script = textwrap.dedent(m.group(1))
+        self.assertIn('filter="data"', script)
+
+        def run_unpack(src_path, dst_path):
+            patched = script.replace('"/ui-bundle/ui.tar.gz"', repr(src_path)).replace(
+                '"/static/v2"', repr(dst_path)
+            )
+            return subprocess.run(
+                [sys.executable, "-c", patched],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+
+        with tempfile.TemporaryDirectory(prefix="board_unpack_test_") as tmp:
+            # 1. Missing ConfigMap bundle exits 0 gracefully
+            missing_dst = os.path.join(tmp, "missing_dst")
+            res = run_unpack(os.path.join(tmp, "absent.tar.gz"), missing_dst)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(os.path.exists(missing_dst))
+
+            # 2. Valid checked-in board-ui.tar.gz extracts cleanly
+            tar_path = os.path.join(ROOT, "board-ui.tar.gz")
+            self.assertTrue(os.path.isfile(tar_path), "board-ui.tar.gz missing from repo root")
+            ok_dst = os.path.join(tmp, "ok_dst")
+            res = run_unpack(tar_path, ok_dst)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(os.path.isfile(os.path.join(ok_dst, "index.html")))
+
+            # 3. Tar-slip (../evil.txt) is rejected
+            slip_tar = os.path.join(tmp, "slip.tar.gz")
+            with tarfile.open(slip_tar, "w:gz") as tf:
+                ti = tarfile.TarInfo("../evil.txt")
+                payload = b"pwned"
+                ti.size = len(payload)
+                tf.addfile(ti, io.BytesIO(payload))
+            slip_dst = os.path.join(tmp, "slip_dst")
+            res = run_unpack(slip_tar, slip_dst)
+            self.assertNotEqual(res.returncode, 0, "tar-slip archive should be rejected")
+            self.assertFalse(os.path.exists(os.path.join(tmp, "evil.txt")))
+
+            # 4. Symlink escape is rejected
+            sym_tar = os.path.join(tmp, "sym.tar.gz")
+            with tarfile.open(sym_tar, "w:gz") as tf:
+                ti = tarfile.TarInfo("escape")
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = "/etc/passwd"
+                tf.addfile(ti)
+            sym_dst = os.path.join(tmp, "sym_dst")
+            res = run_unpack(sym_tar, sym_dst)
+            self.assertNotEqual(res.returncode, 0, "symlink escape archive should be rejected")
+            self.assertFalse(os.path.lexists(os.path.join(sym_dst, "escape")))
+
 
 class TestV2PlaywrightE2E(unittest.TestCase):
     def test_v2_spa_e2e(self):
-        build_dir = os.path.join(ROOT, "web", "build")
-        self.assertTrue(
-            os.path.isfile(os.path.join(build_dir, "index.html")),
-            "web/build/index.html missing — run `cd web && ./build.sh` first",
-        )
         pw_dir = os.path.join(ROOT, "ui", "node_modules")
-        self.assertTrue(
-            os.path.isdir(os.path.join(pw_dir, "playwright")),
-            "ui/node_modules/playwright missing — run `cd ui && npm ci` first",
-        )
+        if not os.path.isdir(os.path.join(pw_dir, "playwright")):
+            self.skipTest("playwright not installed in ui/node_modules")
+
+        build_dir = os.path.join(ROOT, "web", "build")
+        tmp_ui_ctx = None
+        if not os.path.isfile(os.path.join(build_dir, "index.html")):
+            tar_path = os.path.join(ROOT, "board-ui.tar.gz")
+            self.assertTrue(
+                os.path.isfile(tar_path),
+                "neither web/build/index.html nor board-ui.tar.gz is present — run `cd web && ./build.sh`",
+            )
+            tmp_ui_ctx = tempfile.TemporaryDirectory(prefix="board_v2_unpack_")
+            self.addCleanup(tmp_ui_ctx.cleanup)
+            with tarfile.open(tar_path, "r:gz") as tf:
+                tf.extractall(tmp_ui_ctx.name, filter="data")
+            build_dir = tmp_ui_ctx.name
+            self.assertTrue(os.path.isfile(os.path.join(build_dir, "index.html")))
 
         # Pick a free port and boot a clean board.py subprocess with BOARD_UI_DIR=web/build
         with socket.socket() as s:

@@ -50,27 +50,36 @@ export function fmtTokens(n?: number | null): string {
 	return String(n);
 }
 
-function safeHref(url: string): string | null {
-	const raw = url.replace(/&amp;/g, '&').trim();
-	if (/^https?:\/\/[^\s"'<>]+$/i.test(raw)) return escHtml(raw);
+export function safeHref(url?: string | null): string | null {
+	if (!url) return null;
+	const raw = url.trim();
+	if (/^https?:\/\/[^\s"'<>]+$/i.test(raw)) return raw;
 	return null;
 }
 
 function renderInline(escaped: string): string {
-	const parts = escaped.split(/(`[^`\n]+`)/g);
+	const parts = escaped.replace(/\u0000/g, '').split(/(`[^`\n]+`)/g);
 	return parts
 		.map((part) => {
 			if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
 				return `<code class="md-code">${part.slice(1, -1)}</code>`;
 			}
-			let s = part;
-			s = s.replace(/\[([^\]\n]{1,200})\]\(([^)\s]{1,500})\)/g, (_, label, url) => {
-				const href = safeHref(url);
+			const links: string[] = [];
+			let s = part.replace(/\[([^\]\n]{1,200})\]\(([^)\s]{1,500})\)/g, (_, label, url) => {
+				const rawUrl = url.replace(/&amp;/g, '&').trim();
+				const href = safeHref(rawUrl);
 				if (!href) return label;
-				return `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+				const idx = links.length;
+				links.push(
+					`<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+				);
+				return `\u0000LINK${idx}\u0000`;
 			});
 			s = s.replace(/\*\*([^*\n]{1,300})\*\*/g, '<strong>$1</strong>');
 			s = s.replace(/(?<![*\w])\*([^*\n]{1,300})\*(?!\w)/g, '<em>$1</em>');
+			if (links.length) {
+				s = s.replace(/\u0000LINK(\d+)\u0000/g, (_, idx) => links[Number(idx)] ?? '');
+			}
 			return s;
 		})
 		.join('');

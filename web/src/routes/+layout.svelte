@@ -259,6 +259,20 @@
 			</div>
 		</header>
 
+		{#if store.error}
+			<div class="banner-err banner-err-flex" role="alert">
+				<span>Kunne ikke oppdatere data: {store.error}</span>
+				<button
+					type="button"
+					class="btn btn-xs"
+					disabled={store.loading}
+					onclick={() => store.loadAll()}
+				>
+					Prøv igjen
+				</button>
+			</div>
+		{/if}
+
 		{#if store.status && (store.status.ntfy_failures_since_success ?? 0) > 0}
 			<div class="banner-err">
 				Push-varsler (ntfy) feiler ({store.status.ntfy_failures_since_success} feilet).
@@ -443,6 +457,13 @@
 		font-size: 13px;
 		font-weight: 600;
 		border-bottom: 1px solid var(--border);
+	}
+	.banner-err-flex {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
 	}
 	.content {
 		padding: 18px;

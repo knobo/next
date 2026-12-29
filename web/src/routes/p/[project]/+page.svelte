@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { page } from '$app/stores';
 	import { api } from '$lib/api';
-	import { fmtTokens, parseList, relTime } from '$lib/md';
+	import { fmtTokens, parseList, relTime, safeHref } from '$lib/md';
 	import { store } from '$lib/store.svelte';
 	import type { AgentRow, Blocker, FocusData, QuestionRow, TaskSummary } from '$lib/types';
 	import GrantPills from '$lib/components/GrantPills.svelte';
@@ -12,11 +12,16 @@
 
 	const PHASES = ['idea', 'build', 'launch', 'live'] as const;
 
+	const KANBAN_DONE_CAP = 25;
+
 	let project = $derived($page.params.project ?? '');
 	let isHuman = $derived(Boolean(store.me?.human));
 
 	let focus = $state<FocusData | null>(null);
-	let allTasks = $state<TaskSummary[]>([]);
+	let doneTasks = $state<TaskSummary[]>([]);
+	let doneLoading = $state(false);
+	let doneLoadedFor = $state<string | null>(null);
+	let doneLimit = $state(50);
 	let loading = $state(true);
 	let err = $state<string | null>(null);
 
@@ -29,20 +34,42 @@
 	let showNewTask = $state(false);
 	let busy = $state<Record<string, boolean>>({});
 
+	let reqId = 0;
+	let doneReqId = 0;
+
 	async function loadProject(proj: string, ms: string | null, silent = false) {
+		const seq = ++reqId;
 		if (!silent) loading = true;
 		try {
-			const [f, tl] = await Promise.all([
-				api.focus(proj, ms),
-				api.tasks({ project: proj })
-			]);
+			const f = await api.focus(proj, ms);
+			if (seq !== reqId) return;
 			focus = f;
-			allTasks = tl.tasks;
 			err = null;
 		} catch (e) {
+			if (seq !== reqId) return;
 			err = e instanceof Error ? e.message : 'Kunne ikke laste prosjekt';
 		} finally {
-			if (!silent) loading = false;
+			if (seq === reqId && !silent) loading = false;
+		}
+	}
+
+	async function loadDoneTasks(proj: string, silent = false) {
+		const seq = ++doneReqId;
+		if (!silent) doneLoading = true;
+		try {
+			const tl = await api.tasks({ project: proj, status: 'done' });
+			if (seq !== doneReqId) return;
+			doneTasks = [...tl.tasks].sort((a, b) =>
+				(b.updated || b.created || '').localeCompare(a.updated || a.created || '')
+			);
+			doneLoadedFor = proj;
+		} catch (e) {
+			if (seq !== doneReqId) return;
+			if (!silent) {
+				store.toast(e instanceof Error ? e.message : 'Kunne ikke laste ferdige oppgaver', 'err');
+			}
+		} finally {
+			if (seq === doneReqId && !silent) doneLoading = false;
 		}
 	}
 
@@ -50,25 +77,60 @@
 
 	// Reload on route project, milestone, or global poll tick
 	$effect(() => {
-		const p = project;
+		const proj = project;
 		const m = milestone;
 		const _tick = store.refreshTick;
-		if (p) {
+		if (proj) {
 			untrack(() => {
-				if (p !== lastProject) {
-					lastProject = p;
+				if (proj !== lastProject) {
+					lastProject = proj;
+					reqId++;
+					doneReqId++;
+					focus = null;
+					doneTasks = [];
+					doneLoadedFor = null;
+					doneLimit = 50;
+					err = null;
+					loading = true;
 					if (m !== null) {
 						milestone = null;
 						return;
 					}
+					loadProject(proj, null, false);
+					return;
 				}
-				loadProject(p, m, Boolean(focus && focus.project.name === p));
+				loadProject(proj, m, Boolean(focus && focus.project.name === proj));
 			});
 		}
 	});
 
-	let p = $derived(focus?.project ?? null);
-	let knownGrants = $derived(focus?.known_grants ?? ['merge', 'deploy-dev', 'deploy-prod']);
+	// Fetch historical done tasks on demand when viewing Done tab or Kanban
+	$effect(() => {
+		const proj = project;
+		const needDone = viewMode === 'kanban' || statusTab === 'done';
+		if (proj && needDone) {
+			untrack(() => {
+				if (doneLoadedFor !== proj && !doneLoading) {
+					loadDoneTasks(proj);
+				}
+			});
+		}
+	});
+
+	// Reset pagination when filters change
+	$effect(() => {
+		void milestone;
+		void combinedSearch;
+		void statusTab;
+		untrack(() => {
+			doneLimit = 50;
+		});
+	});
+
+	let activeFocus = $derived(focus && focus.project.name === project ? focus : null);
+	let p = $derived(activeFocus?.project ?? null);
+	let knownGrants = $derived(activeFocus?.known_grants ?? ['merge', 'deploy-dev', 'deploy-prod']);
+	let activeTasks = $derived(p?.tasks ?? []);
 
 	let liveAgents = $derived(
 		(p?.agents ?? []).filter((a) => a.status !== 'dead' && a.status !== 'finished')
@@ -80,13 +142,28 @@
 
 	let combinedSearch = $derived((localSearch || store.searchQuery).trim().toLowerCase());
 
-	let filteredTasks = $derived.by(() => {
-		let list = allTasks;
+	function matchesMsAndSearch(t: TaskSummary): boolean {
 		if (milestone === '-') {
-			list = list.filter((t) => !t.milestone);
+			if (t.milestone) return false;
 		} else if (milestone) {
-			list = list.filter((t) => t.milestone === milestone);
+			if (t.milestone !== milestone) return false;
 		}
+		if (combinedSearch) {
+			return (
+				t.id.toLowerCase().includes(combinedSearch) ||
+				t.title.toLowerCase().includes(combinedSearch) ||
+				(t.owner ?? '').toLowerCase().includes(combinedSearch) ||
+				(t.milestone ?? '').toLowerCase().includes(combinedSearch)
+			);
+		}
+		return true;
+	}
+
+	let filteredTasks = $derived.by(() => {
+		if (statusTab === 'done') {
+			return doneTasks.filter(matchesMsAndSearch);
+		}
+		let list = activeTasks.filter(matchesMsAndSearch);
 		if (statusTab === 'active') {
 			list = list.filter((t) => t.status !== 'done' && t.status !== 'archived');
 		} else if (statusTab === 'open') {
@@ -99,36 +176,36 @@
 			list = list.filter((t) => t.status === 'blocked' || t.status === 'orphaned');
 		} else if (statusTab === 'human') {
 			list = list.filter((t) => Boolean(t.human) && t.status !== 'done' && t.status !== 'archived');
-		} else if (statusTab === 'done') {
-			list = list.filter((t) => t.status === 'done');
-		}
-		if (combinedSearch) {
-			list = list.filter(
-				(t) =>
-					t.id.toLowerCase().includes(combinedSearch) ||
-					t.title.toLowerCase().includes(combinedSearch) ||
-					(t.owner ?? '').toLowerCase().includes(combinedSearch) ||
-					(t.milestone ?? '').toLowerCase().includes(combinedSearch)
-			);
 		}
 		return [...list].sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50));
 	});
 
-	let kanbanCols = $derived([
-		{ key: 'open', label: 'Åpne', items: filteredTasks.filter((t) => t.status === 'open') },
-		{
-			key: 'flight',
-			label: 'Pågår',
-			items: filteredTasks.filter((t) => t.status === 'claimed' || t.status === 'merging')
-		},
-		{ key: 'review', label: 'Review', items: filteredTasks.filter((t) => t.status === 'in_review') },
-		{
-			key: 'blocked',
-			label: 'Stoppet',
-			items: filteredTasks.filter((t) => t.status === 'blocked' || t.status === 'orphaned')
-		},
-		{ key: 'done', label: 'Ferdige', items: filteredTasks.filter((t) => t.status === 'done') }
-	]);
+	let visibleTasks = $derived(
+		statusTab === 'done' ? filteredTasks.slice(0, doneLimit) : filteredTasks
+	);
+
+	let kanbanCols = $derived.by(() => {
+		const act = activeTasks
+			.filter(matchesMsAndSearch)
+			.sort((a, b) => (b.priority ?? 50) - (a.priority ?? 50));
+		const doneFiltered = doneTasks.filter(matchesMsAndSearch);
+		const openItems = act.filter((t) => t.status === 'open');
+		const flightItems = act.filter((t) => t.status === 'claimed' || t.status === 'merging');
+		const reviewItems = act.filter((t) => t.status === 'in_review');
+		const blockedItems = act.filter((t) => t.status === 'blocked' || t.status === 'orphaned');
+		return [
+			{ key: 'open', label: 'Åpne', items: openItems, total: openItems.length },
+			{ key: 'flight', label: 'Pågår', items: flightItems, total: flightItems.length },
+			{ key: 'review', label: 'Review', items: reviewItems, total: reviewItems.length },
+			{ key: 'blocked', label: 'Stoppet', items: blockedItems, total: blockedItems.length },
+			{
+				key: 'done',
+				label: 'Ferdige',
+				items: doneFiltered.slice(0, KANBAN_DONE_CAP),
+				total: doneFiltered.length
+			}
+		];
+	});
 
 	function blockerToQuestion(b: Blocker): QuestionRow {
 		return {
@@ -165,7 +242,7 @@
 	}
 
 	async function onPhaseChange(nextPhase: string) {
-		if (!isHuman || !p) return;
+		if (!isHuman || !p || busy.phase) return;
 		busy = { ...busy, phase: true };
 		try {
 			await api.setPhase(p.name, nextPhase);
@@ -180,7 +257,7 @@
 	}
 
 	async function togglePause() {
-		if (!isHuman || !p) return;
+		if (!isHuman || !p || busy.pause) return;
 		busy = { ...busy, pause: true };
 		try {
 			if (p.paused) {
@@ -202,6 +279,7 @@
 	async function approveBlockerGrant(b: Blocker) {
 		if (!isHuman || !b.agent || !b.grant) return;
 		const k = `bg:${b.id}:${b.agent}:${b.grant}`;
+		if (busy[k]) return;
 		busy = { ...busy, [k]: true };
 		try {
 			await api.grantAdd(b.agent, project, b.grant);
@@ -218,6 +296,7 @@
 	async function toggleCoordinator(a: AgentRow) {
 		if (!isHuman) return;
 		const k = `role:${a.id}`;
+		if (busy[k]) return;
 		const isCoord = (a.roles ?? []).includes('coordinator');
 		busy = { ...busy, [k]: true };
 		try {
@@ -237,6 +316,7 @@
 	}
 
 	async function cleanupDead() {
+		if (!isHuman || busy.cleanup) return;
 		busy = { ...busy, cleanup: true };
 		try {
 			const res = await api.cleanupAgents(project, '0');
@@ -251,12 +331,22 @@
 	}
 
 	async function quickBump(t: TaskSummary, dir: 'up' | 'down') {
-		if (!isHuman) return;
 		const k = `bump:${t.id}`;
+		if (!isHuman || busy[k]) return;
 		busy = { ...busy, [k]: true };
 		try {
 			const updated = await api.bumpTask(t.id, dir);
-			allTasks = allTasks.map((x) => (x.id === t.id ? { ...x, priority: updated.priority } : x));
+			if (focus && focus.project.name === project) {
+				focus = {
+					...focus,
+					project: {
+						...focus.project,
+						tasks: focus.project.tasks.map((x) =>
+							x.id === t.id ? { ...x, priority: updated.priority } : x
+						)
+					}
+				};
+			}
 		} catch (e) {
 			store.toast(e instanceof Error ? e.message : 'Feil', 'err');
 		} finally {
@@ -265,8 +355,8 @@
 	}
 
 	async function quickToggleHuman(t: TaskSummary) {
-		if (!isHuman) return;
 		const k = `hum:${t.id}`;
+		if (!isHuman || busy[k]) return;
 		busy = { ...busy, [k]: true };
 		try {
 			const nextVal = !t.human;
@@ -281,13 +371,16 @@
 	}
 
 	async function quickDone(t: TaskSummary) {
-		if (!isHuman) return;
 		const k = `done:${t.id}`;
+		if (!isHuman || busy[k]) return;
 		busy = { ...busy, [k]: true };
 		try {
 			await api.doneTask(t.id);
 			store.toast(`${t.id} fullført`, 'ok');
 			await loadProject(project, milestone, true);
+			if (doneLoadedFor === project) {
+				await loadDoneTasks(project, true);
+			}
 			store.loadAll(true);
 		} catch (e) {
 			store.toast(e instanceof Error ? e.message : 'Kunne ikke fullføre', 'err');
@@ -297,8 +390,8 @@
 	}
 
 	async function quickRelease(t: TaskSummary) {
-		if (!isHuman) return;
 		const k = `rel:${t.id}`;
+		if (!isHuman || busy[k]) return;
 		busy = { ...busy, [k]: true };
 		try {
 			await api.releaseTask(t.id);
@@ -312,13 +405,16 @@
 	}
 
 	async function quickArchive(t: TaskSummary) {
-		if (!isHuman) return;
 		const k = `arc:${t.id}`;
+		if (!isHuman || busy[k]) return;
 		busy = { ...busy, [k]: true };
 		try {
 			await api.archiveTask(t.id);
 			store.toast(`${t.id} arkivert`, 'info');
 			await loadProject(project, milestone, true);
+			if (doneLoadedFor === project) {
+				await loadDoneTasks(project, true);
+			}
 		} catch (e) {
 			store.toast(e instanceof Error ? e.message : 'Feil', 'err');
 		} finally {
@@ -327,11 +423,18 @@
 	}
 </script>
 
-{#if loading && !focus}
+{#if err}
+	<div class="card err-banner" role="alert">
+		<span>{err}</span>
+		<button type="button" class="btn btn-xs" onclick={() => loadProject(project, milestone, false)}>
+			Prøv igjen
+		</button>
+	</div>
+{/if}
+
+{#if loading && !activeFocus}
 	<p class="muted">Laster {project}…</p>
-{:else if err && !focus}
-	<div class="card" style="padding:20px;color:var(--danger)">{err}</div>
-{:else if focus && p}
+{:else if activeFocus && p}
 	<div class="proj-page">
 		<!-- Project Header -->
 		<header class="card phead" data-testid="project-header">
@@ -357,8 +460,8 @@
 						{#if p.paused}
 							<span class="badge badge-warn">⏸ Pauset</span>
 						{/if}
-						{#if focus.blockers.length}
-							<span class="badge badge-warn">{focus.blockers.length} blokkert</span>
+						{#if activeFocus.blockers.length}
+							<span class="badge badge-warn">{activeFocus.blockers.length} blokkert</span>
 						{/if}
 					</div>
 					{#if p.goal}
@@ -398,7 +501,7 @@
 
 			<!-- Budget + Milestones bar -->
 			<div class="phead-sub">
-				{#if focus.milestones.length}
+				{#if activeFocus.milestones.length}
 					<div class="ms-pills">
 						<button
 							type="button"
@@ -408,7 +511,7 @@
 						>
 							Alle milepæler
 						</button>
-						{#each focus.milestones as m (m.name)}
+						{#each activeFocus.milestones as m (m.name)}
 							{@const pct = Math.round(
 								(100 * (m.points ? m.points_closed : m.closed)) / Math.max(1, m.points || m.tasks)
 							)}
@@ -453,15 +556,15 @@
 		</header>
 
 		<!-- Blockers & Decisions -->
-		{#if focus.blockers.length || focus.decisions.length}
+		{#if activeFocus.blockers.length || activeFocus.decisions.length}
 			<section class="card sec blockers-sec">
 				<div class="sec-head">
 					<h2>Blokkerer & beslutninger</h2>
-					<span class="badge badge-warn">{focus.blockers.length + focus.decisions.length}</span>
+					<span class="badge badge-warn">{activeFocus.blockers.length + activeFocus.decisions.length}</span>
 				</div>
 
 				<div class="blocker-grid">
-					{#each focus.blockers as b (`${b.kind}-${b.id}-${b.agent ?? ''}-${b.grant ?? ''}`)}
+					{#each activeFocus.blockers as b (`${b.kind}-${b.id}-${b.agent ?? ''}-${b.grant ?? ''}`)}
 						{#if b.kind === 'question'}
 							<QuestionCard
 								question={blockerToQuestion(b)}
@@ -540,7 +643,7 @@
 						{/if}
 					{/each}
 
-					{#each focus.decisions as qItem (qItem.id)}
+					{#each activeFocus.decisions as qItem (qItem.id)}
 						<QuestionCard
 							question={qItem}
 							human={isHuman}
@@ -568,7 +671,7 @@
 						</label>
 					{/if}
 				</div>
-				{#if deadAgents.length}
+				{#if isHuman && deadAgents.length}
 					<button
 						type="button"
 						class="btn btn-xs"
@@ -678,28 +781,34 @@
 		<!-- Tasks Section -->
 		<section class="card sec">
 			<div class="tasks-toolbar">
-				<div class="status-tabs" role="tablist">
-					{#each [
-						['active', 'Aktive'],
-						['open', 'Åpne'],
-						['in_flight', 'Pågår'],
-						['in_review', 'Review'],
-						['blocked', 'Blokkert'],
-						['human', 'For meg'],
-						['done', 'Ferdige']
-					] as [k, lbl] (k)}
-						<button
-							type="button"
-							role="tab"
-							aria-selected={statusTab === k}
-							class="tab-pill"
-							class:active={statusTab === k}
-							onclick={() => (statusTab = k as typeof statusTab)}
-						>
-							{lbl}
-						</button>
-					{/each}
-				</div>
+				{#if viewMode !== 'kanban'}
+					<div class="status-tabs" role="tablist">
+						{#each [
+							['active', 'Aktive'],
+							['open', 'Åpne'],
+							['in_flight', 'Pågår'],
+							['in_review', 'Review'],
+							['blocked', 'Blokkert'],
+							['human', 'For meg'],
+							['done', 'Ferdige']
+						] as [k, lbl] (k)}
+							<button
+								type="button"
+								role="tab"
+								aria-selected={statusTab === k}
+								class="tab-pill"
+								class:active={statusTab === k}
+								onclick={() => (statusTab = k as typeof statusTab)}
+							>
+								{lbl}
+							</button>
+						{/each}
+					</div>
+				{:else}
+					<span class="muted" style="font-size:12.5px">
+						Alle statuser · nyeste {KANBAN_DONE_CAP} ferdige
+					</span>
+				{/if}
 				<input
 					type="search"
 					class="input task-search"
@@ -708,48 +817,61 @@
 				/>
 			</div>
 
-			{#if !filteredTasks.length}
-				<p class="muted" style="margin:8px 0 0">Ingen oppgaver matcher filteret.</p>
-			{:else if viewMode === 'kanban'}
+			{#if viewMode === 'kanban'}
 				<div class="kanban">
 					{#each kanbanCols as col (col.key)}
 						<div class="kcol">
 							<div class="kcol-head">
 								<span>{col.label}</span>
-								<span class="badge">{col.items.length}</span>
+								<span class="badge">{col.total}</span>
 							</div>
 							<div class="kcol-body">
-								{#each col.items as t (t.id)}
-									<article class="kcard">
-										<div class="kcard-top">
+								{#if col.key === 'done' && doneLoading && !col.items.length}
+									<p class="muted" style="margin:4px 0;font-size:12px">Laster ferdige…</p>
+								{:else if !col.items.length}
+									<p class="muted" style="margin:4px 0;font-size:12px">Ingen</p>
+								{:else}
+									{#each col.items as t (t.id)}
+										<article class="kcard">
+											<div class="kcard-top">
+												<button
+													type="button"
+													class="link-btn mono"
+													data-testid={`open-task-${t.id}`}
+													onclick={() => store.openTask(t.id)}
+												>
+													{t.id}
+												</button>
+												<span class="mono muted" style="font-size:11.5px">P{t.priority ?? 50}</span>
+											</div>
 											<button
 												type="button"
-												class="link-btn mono"
-												data-testid={`open-task-${t.id}`}
+												class="kcard-title"
 												onclick={() => store.openTask(t.id)}
 											>
-												{t.id}
+												{t.title}
 											</button>
-											<span class="mono muted" style="font-size:11.5px">P{t.priority ?? 50}</span>
-										</div>
-										<button
-											type="button"
-											class="kcard-title"
-											onclick={() => store.openTask(t.id)}
-										>
-											{t.title}
-										</button>
-										<div class="kcard-meta">
-											{#if t.human}<span class="badge badge-warn">meg</span>{/if}
-											{#if t.milestone}<span class="badge">{t.milestone}</span>{/if}
-											{#if t.owner}<span class="muted mono" style="font-size:11px">{t.owner}</span>{/if}
-										</div>
-									</article>
-								{/each}
+											<div class="kcard-meta">
+												{#if t.human}<span class="badge badge-warn">meg</span>{/if}
+												{#if t.milestone}<span class="badge">{t.milestone}</span>{/if}
+												{#if t.owner}<span class="muted mono" style="font-size:11px">{t.owner}</span>{/if}
+											</div>
+										</article>
+									{/each}
+									{#if col.total > col.items.length}
+										<p class="muted" style="margin:2px 0 0;font-size:11.5px;text-align:center">
+											Viser nyeste {col.items.length} av {col.total}
+										</p>
+									{/if}
+								{/if}
 							</div>
 						</div>
 					{/each}
 				</div>
+			{:else if statusTab === 'done' && doneLoading && !doneTasks.length}
+				<p class="muted" style="margin:8px 0 0">Laster ferdige oppgaver…</p>
+			{:else if !filteredTasks.length}
+				<p class="muted" style="margin:8px 0 0">Ingen oppgaver matcher filteret.</p>
 			{:else if viewMode === 'table'}
 				<div class="tbl-wrap">
 					<table class="ttbl">
@@ -765,7 +887,7 @@
 							</tr>
 						</thead>
 						<tbody>
-							{#each filteredTasks as t (t.id)}
+							{#each visibleTasks as t (t.id)}
 								<tr>
 									<td class="mono">
 										<button
@@ -782,8 +904,8 @@
 										<div class="inline-prio">
 											<span>{t.priority ?? 50}</span>
 											{#if isHuman && t.status !== 'done'}
-												<button type="button" class="btn btn-ghost btn-xs" onclick={() => quickBump(t, 'up')}>▲</button>
-												<button type="button" class="btn btn-ghost btn-xs" onclick={() => quickBump(t, 'down')}>▼</button>
+												<button type="button" class="btn btn-ghost btn-xs" disabled={!!busy[`bump:${t.id}`]} onclick={() => quickBump(t, 'up')}>▲</button>
+												<button type="button" class="btn btn-ghost btn-xs" disabled={!!busy[`bump:${t.id}`]} onclick={() => quickBump(t, 'down')}>▼</button>
 											{/if}
 										</div>
 									</td>
@@ -803,17 +925,17 @@
 									<td>
 										{#if isHuman}
 											<div class="row-acts">
-												<button type="button" class="btn btn-xs" onclick={() => quickToggleHuman(t)} title="Bytt menneske/agent">
+												<button type="button" class="btn btn-xs" disabled={!!busy[`hum:${t.id}`]} onclick={() => quickToggleHuman(t)} title="Bytt menneske/agent">
 													{t.human ? '→ agent' : '→ meg'}
 												</button>
 												{#if t.human && !t.pr && !t.merge_sha && t.status !== 'done'}
-													<button type="button" class="btn btn-ok btn-xs" onclick={() => quickDone(t)}>✓</button>
+													<button type="button" class="btn btn-ok btn-xs" disabled={!!busy[`done:${t.id}`]} onclick={() => quickDone(t)}>✓</button>
 												{/if}
 												{#if t.owner && t.status !== 'done'}
-													<button type="button" class="btn btn-xs" onclick={() => quickRelease(t)}>Slipp</button>
+													<button type="button" class="btn btn-xs" disabled={!!busy[`rel:${t.id}`]} onclick={() => quickRelease(t)}>Slipp</button>
 												{/if}
 												{#if t.status !== 'archived'}
-													<button type="button" class="btn btn-ghost btn-xs" onclick={() => quickArchive(t)} title="Arkiver">🗑</button>
+													<button type="button" class="btn btn-ghost btn-xs" disabled={!!busy[`arc:${t.id}`]} onclick={() => quickArchive(t)} title="Arkiver">🗑</button>
 												{/if}
 											</div>
 										{/if}
@@ -823,10 +945,17 @@
 						</tbody>
 					</table>
 				</div>
+				{#if statusTab === 'done' && filteredTasks.length > visibleTasks.length}
+					<div class="load-more">
+						<button type="button" class="btn btn-sm" onclick={() => (doneLimit += 50)}>
+							Vis flere ({visibleTasks.length} av {filteredTasks.length})
+						</button>
+					</div>
+				{/if}
 			{:else}
 				<!-- Focus list view -->
 				<div class="task-list">
-					{#each filteredTasks as t (t.id)}
+					{#each visibleTasks as t (t.id)}
 						<article class="trow">
 							<div class="trow-left">
 								<div class="trow-top">
@@ -859,7 +988,12 @@
 								<div class="trow-sub muted">
 									{#if t.owner}<span class="mono">{t.owner}</span>{/if}
 									{#if t.pr}
-										<a href={t.pr} target="_blank" rel="noopener noreferrer" class="mono">PR ↗</a>
+										{@const prHref = safeHref(t.pr)}
+										{#if prHref}
+											<a href={prHref} target="_blank" rel="noopener noreferrer" class="mono">PR ↗</a>
+										{:else}
+											<span class="badge mono">{t.pr}</span>
+										{/if}
 									{/if}
 									{#if t.cost?.tokens}
 										<span class="mono">{fmtTokens(t.cost.tokens)} tok</span>
@@ -870,22 +1004,22 @@
 
 							<div class="trow-acts">
 								{#if isHuman && t.status !== 'done' && t.status !== 'archived'}
-									<button type="button" class="btn btn-xs" title="Øk prioritet" onclick={() => quickBump(t, 'up')}>
+									<button type="button" class="btn btn-xs" title="Øk prioritet" disabled={!!busy[`bump:${t.id}`]} onclick={() => quickBump(t, 'up')}>
 										▲
 									</button>
-									<button type="button" class="btn btn-xs" title="Senk prioritet" onclick={() => quickBump(t, 'down')}>
+									<button type="button" class="btn btn-xs" title="Senk prioritet" disabled={!!busy[`bump:${t.id}`]} onclick={() => quickBump(t, 'down')}>
 										▼
 									</button>
-									<button type="button" class="btn btn-xs" onclick={() => quickToggleHuman(t)}>
+									<button type="button" class="btn btn-xs" disabled={!!busy[`hum:${t.id}`]} onclick={() => quickToggleHuman(t)}>
 										{t.human ? '→ Agent' : '→ Meg'}
 									</button>
 									{#if t.human && !t.pr && !t.merge_sha}
-										<button type="button" class="btn btn-ok btn-xs" onclick={() => quickDone(t)}>
+										<button type="button" class="btn btn-ok btn-xs" disabled={!!busy[`done:${t.id}`]} onclick={() => quickDone(t)}>
 											✓ Gjort
 										</button>
 									{/if}
 									{#if t.owner}
-										<button type="button" class="btn btn-xs" onclick={() => quickRelease(t)}>
+										<button type="button" class="btn btn-xs" disabled={!!busy[`rel:${t.id}`]} onclick={() => quickRelease(t)}>
 											Slipp
 										</button>
 									{/if}
@@ -897,6 +1031,13 @@
 						</article>
 					{/each}
 				</div>
+				{#if statusTab === 'done' && filteredTasks.length > visibleTasks.length}
+					<div class="load-more">
+						<button type="button" class="btn btn-sm" onclick={() => (doneLimit += 50)}>
+							Vis flere ({visibleTasks.length} av {filteredTasks.length})
+						</button>
+					</div>
+				{/if}
 			{/if}
 		</section>
 	</div>
@@ -904,7 +1045,7 @@
 	{#if showNewTask}
 		<NewTaskModal
 			project={p.name}
-			milestones={focus.milestones.map((m) => m.name)}
+			milestones={activeFocus.milestones.map((m) => m.name)}
 			onClose={() => (showNewTask = false)}
 			onCreated={() => {
 				loadProject(project, milestone, true);
@@ -1346,5 +1487,22 @@
 	}
 	.danger-txt {
 		color: var(--danger);
+	}
+	.err-banner {
+		padding: 12px 16px;
+		margin-bottom: 12px;
+		color: var(--danger);
+		background: var(--danger-soft);
+		border-color: var(--danger);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+	.load-more {
+		display: flex;
+		justify-content: center;
+		padding-top: 6px;
 	}
 </style>

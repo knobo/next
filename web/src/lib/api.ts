@@ -2,13 +2,11 @@ import type { FocusData, Me, QuestionRow, StatusData, TaskDetail, TaskSummary } 
 
 export class ApiError extends Error {
 	status: number;
-	needsHuman: boolean;
 	body: Record<string, unknown>;
 
 	constructor(status: number, message: string, body: Record<string, unknown> = {}) {
 		super(message);
 		this.status = status;
-		this.needsHuman = Boolean(body.needs_human_token);
 		this.body = body;
 	}
 }
@@ -140,12 +138,6 @@ export const api = {
 			'POST',
 			`/api/v1/projects/${encodeURIComponent(project)}/phase`,
 			{ phase }
-		),
-	setCeilings: (project: string, payload: Record<string, unknown>) =>
-		req<Record<string, unknown>>(
-			'POST',
-			`/api/v1/projects/${encodeURIComponent(project)}/ceilings`,
-			payload
 		),
 
 	// Roles & Agents

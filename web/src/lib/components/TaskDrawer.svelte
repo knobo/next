@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { api } from '$lib/api';
-	import { fmtTokens, parseList, relTime } from '$lib/md';
+	import { fmtTokens, parseList, relTime, safeHref } from '$lib/md';
 	import { store } from '$lib/store.svelte';
 	import type { TaskDetail } from '$lib/types';
 	import Markdown from './Markdown.svelte';
@@ -32,12 +32,18 @@
 	let editHuman = $state(false);
 
 	let isHuman = $derived(Boolean(store.me?.human));
+	let loadSeq = 0;
 
 	async function load(id: string) {
+		const seq = ++loadSeq;
 		loading = true;
 		err = null;
+		if (task && task.id !== id) {
+			task = null;
+		}
 		try {
 			const d = await api.task(id);
+			if (seq !== loadSeq) return;
 			task = d;
 			editPriority = d.priority ?? 50;
 			editRisk = d.risk || 'normal';
@@ -45,9 +51,10 @@
 			editMilestone = d.milestone || '';
 			editHuman = Boolean(d.human);
 		} catch (e) {
+			if (seq !== loadSeq) return;
 			err = e instanceof Error ? e.message : 'Kunne ikke laste oppgave';
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
 	}
 
@@ -94,8 +101,9 @@
 		if (!task || !isHuman || busy) return;
 		busy = true;
 		try {
+			const parsedPrio = Number(editPriority);
 			task = await api.patchTask(task.id, {
-				priority: Number(editPriority),
+				priority: Number.isFinite(parsedPrio) && String(editPriority).trim() !== '' ? parsedPrio : 50,
 				risk: editRisk,
 				kind: editKind,
 				milestone: editMilestone.trim(),
@@ -222,9 +230,14 @@
 					<span class="badge mono">{task.branch}</span>
 				{/if}
 				{#if task.pr}
-					<a class="badge badge-accent mono" href={task.pr} target="_blank" rel="noopener noreferrer">
-						PR ↗
-					</a>
+					{@const prHref = safeHref(task.pr)}
+					{#if prHref}
+						<a class="badge badge-accent mono" href={prHref} target="_blank" rel="noopener noreferrer">
+							PR ↗
+						</a>
+					{:else}
+						<span class="badge mono">{task.pr}</span>
+					{/if}
 				{/if}
 				<span class="badge mono">prio {task.priority ?? 50}</span>
 				{#if task.cost?.tokens}
@@ -280,9 +293,9 @@
 							<select class="select" bind:value={editKind}>
 								<option value="feature">feature</option>
 								<option value="bug">bug</option>
-								<option value="chore">chore</option>
 								<option value="incident">incident</option>
-								<option value="research">research</option>
+								<option value="chore">chore</option>
+								<option value="support">support</option>
 							</select>
 						</label>
 						<label>

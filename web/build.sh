@@ -15,19 +15,22 @@ fi
 npm run build
 
 # Verify zero external network requests in built HTML/CSS (CSP blocks them anyway)
-if grep -rnE '@import[[:space:]]+url\(|url\(["'\'']?(https?:)?//|href=["'\''](https?:)?//' build/*.html build/_app/immutable/assets/*.css 2>/dev/null; then
+if grep -rnE '@import[[:space:]]|url\(["'\'']?(https?:)?//|(href|src)=["'\''](https?:)?//' build/*.html build/_app/immutable/assets/*.css 2>/dev/null; then
   echo "ERROR: built CSS/HTML contains external network references!" >&2
   exit 1
 fi
 
-# Pack build/ cleanly into repo root board-ui.tar.gz
-rm -f ../board-ui.tar.gz
-tar -C build -czf ../board-ui.tar.gz .
+# Pack build/ into a temp archive, validate budget, then atomically replace ../board-ui.tar.gz
+TMP_TAR="$(mktemp ../board-ui.tar.gz.XXXXXX)"
+trap 'rm -f "$TMP_TAR"' EXIT
+tar -C build -czf "$TMP_TAR" .
 
-BYTES=$(wc -c < ../board-ui.tar.gz)
+BYTES=$(wc -c < "$TMP_TAR")
 LIMIT=750000
 echo "board-ui.tar.gz built: ${BYTES} bytes (limit ${LIMIT})"
 if [ "$BYTES" -ge "$LIMIT" ]; then
   echo "ERROR: board-ui.tar.gz (${BYTES} bytes) exceeds ${LIMIT} byte budget!" >&2
   exit 1
 fi
+chmod 0644 "$TMP_TAR"
+mv -f "$TMP_TAR" ../board-ui.tar.gz

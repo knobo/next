@@ -3288,7 +3288,8 @@ def v2_csp(index_path):
     hashes = []
     if key:
         try:
-            html_txt = open(index_path, "r", encoding="utf-8").read()
+            with open(index_path, "r", encoding="utf-8") as f:
+                html_txt = f.read()
             for m in re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>",
                                  html_txt, re.S | re.I):
                 h = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode()
@@ -4148,6 +4149,7 @@ def default_button(q, back):
 
 
 def question_default(qid, b):
+    b = b or {}
     human_only(b, "answering with the default")
     q = db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
     if not q:
@@ -4508,8 +4510,9 @@ def when(ts, label=""):
 def task_bump(tid, b):
     """▲/▼ on the owner's list: five points a press, inside 0–100. An unset priority
     counts as the board's default 50."""
+    b = b or {}
     human_only(b, "changing a priority")
-    d = (b or {}).get("dir")
+    d = b.get("dir")
     if d not in ("up", "down"):
         raise Err(400, "dir must be up or down")
     t = db.execute("SELECT priority FROM tasks WHERE id=?", (tid,)).fetchone()

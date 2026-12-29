@@ -253,6 +253,13 @@
 		flex-wrap: wrap;
 		gap: 6px;
 	}
+	.qactions .btn {
+		white-space: normal;
+		text-align: left;
+		max-width: 100%;
+		overflow-wrap: anywhere;
+		height: auto;
+	}
 	.qform {
 		display: flex;
 		gap: 6px;

@@ -25,12 +25,13 @@
 		if (!title.trim() || saving) return;
 		saving = true;
 		try {
+			const parsed = Number(priority);
 			const res = await api.createTask({
 				project,
 				title: title.trim(),
 				spec: spec.trim() || undefined,
 				kind,
-				priority: Number(priority) || 50,
+				priority: Number.isFinite(parsed) && String(priority).trim() !== '' ? parsed : 50,
 				risk,
 				milestone: milestone.trim() || undefined,
 				human
@@ -45,6 +46,12 @@
 		}
 	}
 </script>
+
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape') onClose();
+	}}
+/>
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -69,9 +76,9 @@
 					<select class="select" bind:value={kind}>
 						<option value="feature">feature</option>
 						<option value="bug">bug</option>
-						<option value="chore">chore</option>
 						<option value="incident">incident</option>
-						<option value="research">research</option>
+						<option value="chore">chore</option>
+						<option value="support">support</option>
 					</select>
 				</label>
 				<label class="field">

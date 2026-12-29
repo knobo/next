@@ -11,15 +11,24 @@
 	let loading = $state(true);
 	let err = $state<string | null>(null);
 
+	let loadSeq = 0;
+
 	async function load(qid: string) {
+		const seq = ++loadSeq;
 		loading = true;
 		err = null;
+		if (question && question.id !== qid) {
+			question = null;
+		}
 		try {
-			question = await api.question(qid);
+			const res = await api.question(qid);
+			if (seq !== loadSeq) return;
+			question = res;
 		} catch (e) {
+			if (seq !== loadSeq) return;
 			err = e instanceof Error ? e.message : 'Kunne ikke laste spørsmål';
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
 	}
 

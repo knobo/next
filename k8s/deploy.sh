@@ -42,6 +42,14 @@ SRCBYTES=$(( $(wc -c < board.py) + $(wc -c < board.css) ))
   echo "board.py + board.css is $SRCBYTES bytes — a ConfigMap holds 1048576." >&2
   echo "The board would have to ship as an image instead of as source." >&2; exit 2; }
 
+# Preflight the /v2 SvelteKit UI bundle BEFORE any kubectl apply so a missing or oversized
+# bundle never leaves board-src half-deployed.
+[ -f board-ui.tar.gz ] || {
+  echo "board-ui.tar.gz is missing — run (cd web && ./build.sh)" >&2; exit 2; }
+UIBYTES=$(wc -c < board-ui.tar.gz)
+[ "$UIBYTES" -lt 750000 ] || {
+  echo "board-ui.tar.gz is $UIBYTES bytes — exceeds 750000 byte ConfigMap budget." >&2; exit 2; }
+
 # The ConfigMap BEFORE the apply: the Deployment mounts it, and a pod that starts before
 # the source is there crash-loops. board.css must be in it — board.py reads the stylesheet
 # from its own directory, and without it the pages are unstyled.
@@ -60,11 +68,6 @@ SRCBYTES=$(( $(wc -c < board.py) + $(wc -c < board.css) ))
 
 # /v2 SvelteKit UI bundle (built by web/build.sh). Must stay well under the 1 MiB
 # ConfigMap cap after base64 encoding.
-[ -f board-ui.tar.gz ] || {
-  echo "board-ui.tar.gz is missing — run (cd web && ./build.sh)" >&2; exit 2; }
-UIBYTES=$(wc -c < board-ui.tar.gz)
-[ "$UIBYTES" -lt 750000 ] || {
-  echo "board-ui.tar.gz is $UIBYTES bytes — exceeds 750000 byte ConfigMap budget." >&2; exit 2; }
 "${K[@]}" -n board create configmap board-ui \
   --from-file=ui.tar.gz=board-ui.tar.gz \
   --dry-run=client -o yaml | "${K[@]}" apply --server-side --force-conflicts -f -
