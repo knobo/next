@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { api } from '$lib/api';
 	import { store } from '$lib/store.svelte';
 
@@ -39,8 +40,10 @@
 
 	// Reset optimistic override whenever parent prop changes to fresh server data
 	$effect(() => {
-		const _ = grants;
-		optimistic = null;
+		void grants;
+		untrack(() => {
+			optimistic = null;
+		});
 	});
 
 	async function toggle(grant: string) {

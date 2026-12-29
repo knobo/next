@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { base } from '$app/paths';
 	import { api } from '$lib/api';
 	import { fmtTokens, parseList, relTime, safeHref } from '$lib/md';
@@ -59,9 +60,17 @@
 	}
 
 	$effect(() => {
-		if (taskId) {
-			load(taskId);
-		}
+		const id = taskId;
+		untrack(() => {
+			if (id) {
+				load(id);
+			} else {
+				loadSeq++;
+				task = null;
+				err = null;
+				loading = false;
+			}
+		});
 	});
 
 	function statusBadge(st?: string): string {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { page } from '$app/stores';
 	import { base } from '$app/paths';
 	import { api } from '$lib/api';
@@ -33,7 +34,17 @@
 	}
 
 	$effect(() => {
-		if (id) load(id);
+		const qid = id;
+		untrack(() => {
+			if (qid) {
+				load(qid);
+			} else {
+				loadSeq++;
+				question = null;
+				err = null;
+				loading = false;
+			}
+		});
 	});
 </script>
 

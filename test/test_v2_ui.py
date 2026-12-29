@@ -468,6 +468,16 @@ const { chromium } = require('playwright');
   let navCount = 0;
   page.on('framenavigated', f => { if (f === page.mainFrame()) navCount++; });
 
+  let taskDetailGets = 0;
+  let questionDetailGets = 0;
+  page.on('request', req => {
+    if (req.method() !== 'GET') return;
+    let pathname = '';
+    try { pathname = new URL(req.url()).pathname; } catch { return; }
+    if (pathname === `/api/v1/tasks/${TID}`) taskDetailGets++;
+    if (pathname === `/api/v1/questions/${QID}`) questionDetailGets++;
+  });
+
   // 1. Load /v2/p/demo
   await page.goto(BASE + '/v2/p/demo', { waitUntil: 'networkidle' });
   await page.waitForSelector('[data-testid="project-header"]');
@@ -523,7 +533,8 @@ const { chromium } = require('playwright');
   ]);
   await page.waitForFunction((sel) => !document.querySelector(sel), defSel);
 
-  // 4. Open task detail slide-over drawer
+  // 4. Open task detail slide-over drawer — verify no infinite fetch loop and form state is preserved
+  taskDetailGets = 0;
   await Promise.all([
     page.waitForResponse(r => r.url().includes(`/api/v1/tasks/${TID}`) && r.status() === 200),
     page.click(`[data-testid="open-task-${TID}"]`)
@@ -533,9 +544,34 @@ const { chromium } = require('playwright');
     const el = document.querySelector('[data-testid="task-drawer"]');
     return el && el.textContent && el.textContent.includes('Zero redirects on');
   });
+  await page.waitForTimeout(800);
+  if (taskDetailGets !== 1) {
+    throw new Error(`Expected exactly 1 GET /api/v1/tasks/${TID}, got ${taskDetailGets}`);
+  }
+  const drawer = page.locator('[data-testid="task-drawer"]');
+  await drawer.getByRole('button', { name: 'Rediger felt' }).click();
+  const prioInput = drawer.getByLabel('Prioritet');
+  await prioInput.fill('88');
+  await page.waitForTimeout(400);
+  const prioVal = await prioInput.inputValue();
+  if (prioVal !== '88') {
+    throw new Error(`Expected Priority input to stay '88', got '${prioVal}'`);
+  }
+  if (taskDetailGets !== 1) {
+    throw new Error(`Expected GET /api/v1/tasks/${TID} count to remain 1 while editing, got ${taskDetailGets}`);
+  }
   await page.click('[data-testid="close-drawer"]');
 
-  // 5. Check mobile viewport (390x844) for zero horizontal overflow on key routes
+  // 5. Navigate to /v2/q/<QID> — verify no infinite fetch loop
+  questionDetailGets = 0;
+  await page.goto(BASE + `/v2/q/${QID}`, { waitUntil: 'networkidle' });
+  await page.waitForSelector('.qcard');
+  await page.waitForTimeout(800);
+  if (questionDetailGets !== 1) {
+    throw new Error(`Expected exactly 1 GET /api/v1/questions/${QID}, got ${questionDetailGets}`);
+  }
+
+  // 6. Check mobile viewport (390x844) for zero horizontal overflow on key routes
   const mobileCtx = await browser.newContext({
     viewport: { width: 390, height: 844 },
     extraHTTPHeaders: { Authorization: 'Bearer ' + TOKEN }
