@@ -4,7 +4,7 @@
 Stdlib only: http.server + sqlite3. One writer, one pod (do not scale to 2 replicas).
 Run:  BOARD_TOKEN=... BOARD_DB=/data/board.db python3 board.py
 """
-import base64, fnmatch, hashlib, hmac, json, os, re, secrets, sqlite3, sys, threading, time
+import base64, fnmatch, hashlib, hmac, json, mimetypes, os, re, secrets, sqlite3, sys, threading, time
 import urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timedelta, timezone
 from html import escape
@@ -3251,6 +3251,58 @@ def theme_toggle():
 MERMAID_PATH = os.environ.get("BOARD_MERMAID", os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "ui", "node_modules", "mermaid", "dist",
     "mermaid.min.js"))
+UI_DIR = os.environ.get("BOARD_UI_DIR", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "web", "build"))
+_UI_CSP_CACHE = {}
+_V2_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".webp": "image/webp",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def v2_content_type(fpath):
+    ext = os.path.splitext(fpath)[1].lower()
+    return _V2_MIME.get(ext) or mimetypes.guess_type(fpath)[0] or "application/octet-stream"
+
+
+def v2_csp(index_path):
+    """Dedicated CSP for the /v2/* SvelteKit SPA: hashes every inline <script> in
+    index.html so strict CSP holds without 'unsafe-inline' on script-src. Never used on
+    legacy HTML routes."""
+    try:
+        st = os.stat(index_path)
+        key = (index_path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key and key in _UI_CSP_CACHE:
+        return _UI_CSP_CACHE[key]
+    hashes = []
+    if key:
+        try:
+            html_txt = open(index_path, "r", encoding="utf-8").read()
+            for m in re.finditer(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>",
+                                 html_txt, re.S | re.I):
+                h = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode()
+                hashes.append("'sha256-%s'" % h)
+        except OSError:
+            pass
+    script_src = "'self'" + (" " + " ".join(hashes) if hashes else "")
+    csp = ("default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; "
+           "script-src %s; img-src 'self' data:; font-src 'self'; form-action 'self'"
+           % script_src)
+    if key:
+        _UI_CSP_CACHE.clear()
+        _UI_CSP_CACHE[key] = csp
+    return csp
 MERMAID_INIT_JS = """
 document.addEventListener('DOMContentLoaded',function(){
   if(!window.mermaid)return;
@@ -4267,7 +4319,7 @@ def night_band(events, hours=RIBBON_HOURS):
 GRANT_VOCAB = ("merge", "deploy-dev", "deploy-prod")
 
 
-def grant_chips(a, project, known, human):
+def grant_chips(a, project, known, human, back=""):
     """Permissions as chips you switch on and off.
 
     What stood here was a text field with a datalist and a Grant button — a form for
@@ -4279,16 +4331,18 @@ def grant_chips(a, project, known, human):
     if not human:
         return "".join("<span class='chip chip-on'>%s</span>" % escape(g)
                        for g in sorted(held))
+    back_in = "<input type='hidden' name='back' value='%s'>" % escape(back) if back else ""
     out = []
     for g in known:
         on = g in held
         out.append(
             "<form method='POST' action='/agents/%s/grants%s' class='inline m-0'>"
             "<input type='hidden' name='project' value='%s'>"
-            "<input type='hidden' name='grant' value='%s'>"
+            "<input type='hidden' name='grant' value='%s'>%s"
             "<button type='submit' class='chip %s' aria-pressed='%s' title='%s %s'>%s</button>"
             "</form>" % (
                 escape(a["id"]), "/revoke" if on else "", escape(project or ""), escape(g),
+                back_in,
                 "chip-on" if on else "chip-off", "true" if on else "false",
                 "take back" if on else "give", escape(g), escape(g)))
     return "".join(out)
@@ -4310,7 +4364,7 @@ def tightest(a, ceilings):
     return best
 
 
-def agent_line(a, ceilings, human, project, known):
+def agent_line(a, ceilings, human, project, known, back=""):
     """One agent, one line: what it runs, what it holds, what it is on, and the one
     number that can stop it."""
     st = a.get("status") or "unknown"
@@ -4339,20 +4393,21 @@ def agent_line(a, ceilings, human, project, known):
         if a.get("current_task") else "<span class='%s'>—</span>" % DIM)
     roles = " ".join(a.get("roles") or [])
     role_h = ("<span class='badge badge-sm badge-outline'>%s</span>" % escape(roles)) if roles else ""
+    back_in = "<input type='hidden' name='back' value='%s'>" % escape(back) if back else ""
     if human and project:
         if "coordinator" in (a.get("roles") or []):
             role_h += ("<form method='POST' action='/roles/coordinator/unpin' class='inline m-0'>"
-                       "<input type='hidden' name='project' value='%s'>"
+                       "<input type='hidden' name='project' value='%s'>%s"
                        "<button type='submit' class='chip chip-act' "
                        "title='Let the election decide again'>unpin</button></form>"
-                       % escape(project))
+                       % (escape(project), back_in))
         elif st in ("alive", "stalled"):
             role_h += ("<form method='POST' action='/roles/coordinator/pin' class='inline m-0'>"
                        "<input type='hidden' name='project' value='%s'>"
-                       "<input type='hidden' name='agent' value='%s'>"
+                       "<input type='hidden' name='agent' value='%s'>%s"
                        "<button type='submit' class='chip chip-act' "
                        "title='Pin this agent as coordinator'>make coordinator</button></form>"
-                       % (escape(project), escape(a["id"])))
+                       % (escape(project), escape(a["id"]), back_in))
     stop = a.get("stop")
     silent = (a.get("silent_min") is not None and a["silent_min"] >= SILENT_MIN
               and st == "alive")
@@ -4372,7 +4427,7 @@ def agent_line(a, ceilings, human, project, known):
                 escape(st), mins,
                 escape(a.get("model") or a.get("harness") or "?"),
                 task_h, bar, ctx_h,
-                grant_chips(a, project, known, human), role_h,
+                grant_chips(a, project, known, human, back), role_h,
                 # The id, small and dim, with the host as its tooltip — not the other way
                 # round, which is how the first cut had it. What was wrong with the old
                 # block was that the id SHOUTED, not that it was there: it is the handle
@@ -4740,7 +4795,7 @@ def new_task_form(p, human, back):
 def html_status(project, token="", human=False, alldone=False):
     s = status(project)
     h = [head("board", "<span class='%s text-xs'>%s</span>" % (
-        MONO + " " + DIM, escape(s["generated"][11:16] + " UTC")), (), human)]
+        MONO + " " + DIM, escape(s["generated"][11:16] + " UTC")), (("/v2/", "v2"),), human)]
     fy = for_you(s, multi_projects(s)) if alldone else "x"
     if alldone and not fy:  # Til deg is empty: no own tasks, none blocked on him, no questions
         h.append("<div role='status' class='mt-4 rounded-box border border-l-4 border-base-300 "
@@ -4799,7 +4854,7 @@ def html_status(project, token="", human=False, alldone=False):
                      "<code class='rounded bg-base-200 px-1 font-mono'>/next</code> in the "
                      "project to start one.</p>" % DIM)
         for a in p["agents"]:
-            h.append(agent_line(a, ceilings, human, p["name"], known))
+            h.append(agent_line(a, ceilings, human, p["name"], known, back))
         h.append("</div>")
         h.append(limits_row(p, human))
         h.append("</div>")
@@ -4966,7 +5021,8 @@ def html_focus(project, token="", human=False, milestone=None):
     h = [head(project, right, (), human).replace(
         "<nav class='ml-auto flex items-center gap-4 text-sm'>",
         "<nav class='ml-auto flex items-center gap-4 text-sm'>"
-        "<a class='%s' href='/status'>alle prosjekter</a>" % LINK, 1)]
+        "<a class='%s' href='/status'>alle prosjekter</a>"
+        "<a class='%s' href='/v2/p/%s'>v2</a>" % (LINK, LINK, escape(qp)), 1)]
 
     def mlink(key, label, extra=""):
         on = (milestone or None) == key
@@ -5023,7 +5079,7 @@ def html_focus(project, token="", human=False, milestone=None):
                 "<span class='ag-grants'>%s</span></li>" % (
                     "dot-on" if a["alive"] else "dot-off", MONO, escape(a["id"]), task, DIM,
                     escape(a["task_status"] or a["status"]), wait,
-                    grant_chips(a["row"], project, known, human)))
+                    grant_chips(a["row"], project, known, human, back)))
     ags = ("<ul class='flist'>%s</ul>" % "".join(ag(a) for a in d["agents"])
            if d["agents"] else "<p class='%s text-sm'>Ingen agenter jobber nå.</p>" % DIM)
 
@@ -5210,10 +5266,54 @@ def html_question(qid, token="", human=False):
         FOCUS)))
 
 
+def me_info(h):
+    """Auth, identity, workspace, and visible project list for browser clients (/v2)."""
+    projects = [r["name"] for r in db.execute("SELECT name FROM projects ORDER BY name")]
+    return {
+        "human": bool(getattr(h, "is_human", False)),
+        "admin": bool(getattr(h, "is_admin", False)),
+        "actor": HUMAN if getattr(h, "is_human", False) else (getattr(h, "agent_pattern", None) or "agent"),
+        "workspace": getattr(h, "ws", "default"),
+        "workspaces": ws_names() if getattr(h, "is_admin", False) else [getattr(h, "ws", "default")],
+        "projects": projects,
+    }
+
+
+def focus_api(project, milestone=None):
+    """JSON serialization of focus_data(project, milestone) plus canonical grant vocabulary."""
+    d = focus_data(project, milestone)
+    p = d["project"]
+    known = sorted(set(GRANT_VOCAB) | {g for a in p["agents"] for g in (a.get("grants") or [])})
+    return dict(d, known_grants=known)
+
+
+def question_show(qid):
+    """Single question detail (including answered/defaulted) for JSON API clients."""
+    q = db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
+    if not q:
+        raise Err(404, "unknown question %s" % qid)
+    d = dict(q)
+    d["options_list"] = jl(q["options"], [])
+    d["cmds_list"] = stored_cmds(jl(q["cmds"], []))
+    tid = task_ok(q["task"])
+    if tid:
+        t = db.execute("SELECT id, project, title, status FROM tasks WHERE id=?", (tid,)).fetchone()
+        d["task_info"] = dict(t) if t else None
+    else:
+        d["task_info"] = None
+    return d
+
+
 # ---------- routes --------------------------------------------------------
 
 API = "/api/v1"
 ROUTES = [
+    ("GET",    r"/me$",                         lambda h, m, b, q: me_info(h)),
+    ("GET",    r"/projects/([^/]+)/focus$",     lambda h, m, b, q: focus_api(
+        urllib.parse.unquote(m[0]), q.get("m", [None])[0])),
+    ("GET",    r"/questions/([^/]+)$",          lambda h, m, b, q: question_show(m[0])),
+    ("POST",   r"/questions/([^/]+)/default$",  lambda h, m, b, q: question_default(m[0], b)),
+    ("POST",   r"/tasks/([^/]+)/bump$",         lambda h, m, b, q: task_bump(m[0], b)),
     ("POST",   r"/agents$",                     lambda h, m, b, q: register(b)),
     ("POST",   r"/agents/([^/]+)/heartbeat$",   lambda h, m, b, q: heartbeat(m[0], b)),
     ("PUT",    r"/agents/([^/]+)/capabilities$",lambda h, m, b, q: set_caps(m[0], b)),
@@ -6152,12 +6252,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.close_connection = True
 
-    def send(self, code, obj, ctype="application/json", extra=()):
-        data = (obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False)).encode()
+    def send(self, code, obj, ctype="application/json", extra=(), csp=None):
+        if isinstance(obj, bytes):
+            data = obj
+        elif isinstance(obj, str):
+            data = obj.encode()
+        else:
+            data = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
         for k, v in extra:
             self.send_header(k, v)
-        if "charset=" not in ctype:
+        if "charset=" not in ctype and (
+            ctype.startswith("text/")
+            or ctype in ("application/json", "application/javascript")
+        ):
             ctype = ctype + "; charset=utf-8"
         self.send_header("Content-Type", ctype)
         self.send_header("Referrer-Policy", "no-referrer")
@@ -6168,14 +6276,48 @@ class Handler(BaseHTTPRequestHandler):
         # can build ahead of time. No font-src, img-src or connect-src: default-src 'none'
         # covers them, and ui/build.sh fails if the stylesheet ever fetches anything over
         # the network.
-        self.send_header("Content-Security-Policy",
+        self.send_header("Content-Security-Policy", csp if csp is not None else (
                          "default-src 'none'; style-src 'self' 'unsafe-inline'; "
                          "script-src %s %s %s 'self'; form-action 'self'"
-                         % (THEME_SHA, FOCUS_SHA, MERMAID_SHA))
+                         % (THEME_SHA, FOCUS_SHA, MERMAID_SHA)))
         self.send_header("Strict-Transport-Security", "max-age=31536000")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def serve_v2(self, path):
+        rest = urllib.parse.unquote(path[4:])
+        if "\x00" in rest or "\\" in rest or rest.startswith("/"):
+            raise Err(400, "invalid path")
+        parts = [p for p in rest.split("/") if p]
+        if any(p in (".", "..") for p in parts):
+            raise Err(400, "invalid path")
+        root = os.path.realpath(UI_DIR)
+        index_path = os.path.join(root, "index.html")
+        if not os.path.isfile(index_path):
+            raise Err(404, "v2 UI is not installed on this board")
+        csp = v2_csp(index_path)
+        target = os.path.realpath(os.path.join(root, *parts)) if parts else index_path
+        if target != root and not target.startswith(root + os.sep):
+            raise Err(403, "forbidden")
+        if parts and os.path.isfile(target):
+            rel = "/".join(parts)
+            if rel.startswith("_app/immutable/"):
+                cc = "public, max-age=31536000, immutable"
+            elif rel.endswith(".html"):
+                cc = "no-cache"
+            else:
+                cc = "public, max-age=300"
+            with open(target, "rb") as f:
+                data = f.read()
+            return self.send(200, data, v2_content_type(target),
+                             extra=[("Cache-Control", cc)], csp=csp)
+        if parts and parts[0] == "_app":
+            raise Err(404, "asset not found")
+        with open(index_path, "rb") as f:
+            data = f.read()
+        return self.send(200, data, "text/html; charset=utf-8",
+                         extra=[("Cache-Control", "no-cache")], csp=csp)
 
     MAX_BODY = 1 << 20                     # 1 MiB. Without a limit a 500 MB Content-Length is an OOM.
 
@@ -6474,6 +6616,10 @@ class Handler(BaseHTTPRequestHandler):
             # view.
             return self.send(200, CSS_BYTES.decode("utf-8"), "text/css",
                              extra=[("Cache-Control", "public, max-age=31536000, immutable")])
+        if path == "/v2" and method == "GET":
+            return self.send(302, "", "text/html", extra=[("Location", "/v2/")])
+        if path.startswith("/v2/") and method == "GET":
+            return self.serve_v2(path)
         # Whether the cookie in this browser is the human's. Every HTML page says so, on
         # the surface where it matters — an agent-token session renders identically and
         # then refuses every answer (T-390).
