@@ -36,6 +36,8 @@
 
 	let reqId = 0;
 	let doneReqId = 0;
+	let doneLoadedTick = -1;
+	let doneReqTick = -1;
 
 	async function loadProject(proj: string, ms: string | null, silent = false) {
 		const seq = ++reqId;
@@ -49,12 +51,13 @@
 			if (seq !== reqId) return;
 			err = e instanceof Error ? e.message : 'Kunne ikke laste prosjekt';
 		} finally {
-			if (seq === reqId && !silent) loading = false;
+			if (seq === reqId) loading = false;
 		}
 	}
 
-	async function loadDoneTasks(proj: string, silent = false) {
+	async function loadDoneTasks(proj: string, silent = false, tick = store.refreshTick) {
 		const seq = ++doneReqId;
+		doneReqTick = tick;
 		if (!silent) doneLoading = true;
 		try {
 			const tl = await api.tasks({ project: proj, status: 'done' });
@@ -63,13 +66,17 @@
 				(b.updated || b.created || '').localeCompare(a.updated || a.created || '')
 			);
 			doneLoadedFor = proj;
+			doneLoadedTick = tick;
 		} catch (e) {
 			if (seq !== doneReqId) return;
 			if (!silent) {
 				store.toast(e instanceof Error ? e.message : 'Kunne ikke laste ferdige oppgaver', 'err');
 			}
 		} finally {
-			if (seq === doneReqId && !silent) doneLoading = false;
+			if (seq === doneReqId) {
+				doneLoading = false;
+				doneReqTick = -1;
+			}
 		}
 	}
 
@@ -88,7 +95,10 @@
 					doneReqId++;
 					focus = null;
 					doneTasks = [];
+					doneLoading = false;
 					doneLoadedFor = null;
+					doneLoadedTick = -1;
+					doneReqTick = -1;
 					doneLimit = 50;
 					err = null;
 					loading = true;
@@ -104,15 +114,18 @@
 		}
 	});
 
-	// Fetch historical done tasks on demand when viewing Done tab or Kanban
+	// Fetch historical done tasks on demand when viewing Done tab or Kanban,
+	// and silently refresh them whenever store.refreshTick advances.
 	$effect(() => {
 		const proj = project;
 		const needDone = viewMode === 'kanban' || statusTab === 'done';
+		const tick = store.refreshTick;
 		if (proj && needDone) {
 			untrack(() => {
-				if (doneLoadedFor !== proj && !doneLoading) {
-					loadDoneTasks(proj);
-				}
+				const alreadyLoaded = doneLoadedFor === proj;
+				if (alreadyLoaded && tick === doneLoadedTick) return;
+				if (doneReqTick === tick) return;
+				loadDoneTasks(proj, alreadyLoaded, tick);
 			});
 		}
 	});
@@ -903,7 +916,7 @@
 									<td class="mono">
 										<div class="inline-prio">
 											<span>{t.priority ?? 50}</span>
-											{#if isHuman && t.status !== 'done'}
+											{#if isHuman && t.status !== 'done' && t.status !== 'archived'}
 												<button type="button" class="btn btn-ghost btn-xs" disabled={!!busy[`bump:${t.id}`]} onclick={() => quickBump(t, 'up')}>▲</button>
 												<button type="button" class="btn btn-ghost btn-xs" disabled={!!busy[`bump:${t.id}`]} onclick={() => quickBump(t, 'down')}>▼</button>
 											{/if}
@@ -925,14 +938,16 @@
 									<td>
 										{#if isHuman}
 											<div class="row-acts">
-												<button type="button" class="btn btn-xs" disabled={!!busy[`hum:${t.id}`]} onclick={() => quickToggleHuman(t)} title="Bytt menneske/agent">
-													{t.human ? '→ agent' : '→ meg'}
-												</button>
-												{#if t.human && !t.pr && !t.merge_sha && t.status !== 'done'}
-													<button type="button" class="btn btn-ok btn-xs" disabled={!!busy[`done:${t.id}`]} onclick={() => quickDone(t)}>✓</button>
-												{/if}
-												{#if t.owner && t.status !== 'done'}
-													<button type="button" class="btn btn-xs" disabled={!!busy[`rel:${t.id}`]} onclick={() => quickRelease(t)}>Slipp</button>
+												{#if t.status !== 'done' && t.status !== 'archived'}
+													<button type="button" class="btn btn-xs" disabled={!!busy[`hum:${t.id}`]} onclick={() => quickToggleHuman(t)} title="Bytt menneske/agent">
+														{t.human ? '→ agent' : '→ meg'}
+													</button>
+													{#if t.human && !t.pr && !t.merge_sha}
+														<button type="button" class="btn btn-ok btn-xs" disabled={!!busy[`done:${t.id}`]} onclick={() => quickDone(t)}>✓</button>
+													{/if}
+													{#if t.owner}
+														<button type="button" class="btn btn-xs" disabled={!!busy[`rel:${t.id}`]} onclick={() => quickRelease(t)}>Slipp</button>
+													{/if}
 												{/if}
 												{#if t.status !== 'archived'}
 													<button type="button" class="btn btn-ghost btn-xs" disabled={!!busy[`arc:${t.id}`]} onclick={() => quickArchive(t)} title="Arkiver">🗑</button>

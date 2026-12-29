@@ -14,7 +14,7 @@
 	let title = $state('');
 	let spec = $state('');
 	let kind = $state('feature');
-	let priority = $state(50);
+	let priority = $state<number | null>(50);
 	let risk = $state('normal');
 	let milestone = $state('');
 	let human = $state(false);
@@ -25,13 +25,17 @@
 		if (!title.trim() || saving) return;
 		saving = true;
 		try {
-			const parsed = Number(priority);
+			const hasPriority =
+				priority !== null &&
+				priority !== undefined &&
+				String(priority).trim() !== '' &&
+				Number.isFinite(Number(priority));
 			const res = await api.createTask({
 				project,
 				title: title.trim(),
 				spec: spec.trim() || undefined,
 				kind,
-				priority: Number.isFinite(parsed) && String(priority).trim() !== '' ? parsed : 50,
+				priority: hasPriority ? Number(priority) : 50,
 				risk,
 				milestone: milestone.trim() || undefined,
 				human

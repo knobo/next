@@ -21,6 +21,7 @@ class BoardStore {
 	refreshTick = $state<number>(0);
 
 	private nextToastId = 1;
+	private loadSeq = 0;
 
 	initTheme() {
 		try {
@@ -75,19 +76,22 @@ class BoardStore {
 	}
 
 	async loadAll(silent = false) {
+		const seq = ++this.loadSeq;
 		if (!silent) this.loading = true;
 		try {
 			const [me, st] = await Promise.all([api.me(), api.status()]);
+			if (seq !== this.loadSeq) return;
 			this.me = me;
 			this.status = st;
 			this.error = null;
 			this.refreshTick++;
 		} catch (e) {
+			if (seq !== this.loadSeq) return;
 			const msg = e instanceof Error ? e.message : String(e);
 			this.error = msg;
 			if (!silent) this.toast(msg, 'err');
 		} finally {
-			if (!silent) this.loading = false;
+			if (seq === this.loadSeq) this.loading = false;
 		}
 	}
 

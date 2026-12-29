@@ -25,7 +25,7 @@
 	let copiedCmd = $state<string | null>(null);
 
 	// Editable metadata state
-	let editPriority = $state(50);
+	let editPriority = $state<number | null>(50);
 	let editRisk = $state('normal');
 	let editKind = $state('feature');
 	let editMilestone = $state('');
@@ -101,14 +101,19 @@
 		if (!task || !isHuman || busy) return;
 		busy = true;
 		try {
-			const parsedPrio = Number(editPriority);
+			const hasPriority =
+				editPriority !== null &&
+				editPriority !== undefined &&
+				String(editPriority).trim() !== '' &&
+				Number.isFinite(Number(editPriority));
 			task = await api.patchTask(task.id, {
-				priority: Number.isFinite(parsedPrio) && String(editPriority).trim() !== '' ? parsedPrio : 50,
+				priority: hasPriority ? Number(editPriority) : (task.priority ?? 50),
 				risk: editRisk,
 				kind: editKind,
 				milestone: editMilestone.trim(),
 				human: editHuman
 			});
+			editPriority = task.priority ?? 50;
 			editingMeta = false;
 			store.toast(`Oppdaterte ${task.id}`, 'ok');
 			onMutated?.();
