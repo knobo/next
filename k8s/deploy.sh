@@ -58,6 +58,17 @@ SRCBYTES=$(( $(wc -c < board.py) + $(wc -c < board.css) ))
   --from-file=board.py --from-file=board.css \
   --dry-run=client -o yaml | "${K[@]}" apply --server-side --force-conflicts -f -
 
+# /v2 SvelteKit UI bundle (built by web/build.sh). Must stay well under the 1 MiB
+# ConfigMap cap after base64 encoding.
+[ -f board-ui.tar.gz ] || {
+  echo "board-ui.tar.gz is missing — run (cd web && ./build.sh)" >&2; exit 2; }
+UIBYTES=$(wc -c < board-ui.tar.gz)
+[ "$UIBYTES" -lt 750000 ] || {
+  echo "board-ui.tar.gz is $UIBYTES bytes — exceeds 750000 byte ConfigMap budget." >&2; exit 2; }
+"${K[@]}" -n board create configmap board-ui \
+  --from-file=ui.tar.gz=board-ui.tar.gz \
+  --dry-run=client -o yaml | "${K[@]}" apply --server-side --force-conflicts -f -
+
 envsubst '${BOARD_HOST} ${BOARD_HUMAN} ${NTFY_URL} ${FORGE_TOKEN_HOST} ${BOARD_OAUTH_ISSUER} ${BOARD_OAUTH_CLIENT_ID}' < k8s/board.yaml | "${K[@]}" apply -f -
 "${K[@]}" -n board rollout restart deploy/board
 "${K[@]}" -n board rollout status deploy/board --timeout=120s

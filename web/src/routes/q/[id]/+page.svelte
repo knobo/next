@@ -1,0 +1,88 @@
+<script lang="ts">
+	import { page } from '$app/stores';
+	import { base } from '$app/paths';
+	import { api } from '$lib/api';
+	import { store } from '$lib/store.svelte';
+	import type { QuestionRow } from '$lib/types';
+	import QuestionCard from '$lib/components/QuestionCard.svelte';
+
+	let id = $derived($page.params.id ?? '');
+	let question = $state<QuestionRow | null>(null);
+	let loading = $state(true);
+	let err = $state<string | null>(null);
+
+	async function load(qid: string) {
+		loading = true;
+		err = null;
+		try {
+			question = await api.question(qid);
+		} catch (e) {
+			err = e instanceof Error ? e.message : 'Kunne ikke laste spørsmål';
+		} finally {
+			loading = false;
+		}
+	}
+
+	$effect(() => {
+		if (id) load(id);
+	});
+</script>
+
+<div class="qpage">
+	<div class="qnav">
+		<a class="btn btn-ghost btn-sm" href={`${base}/`}>← Oversikt</a>
+		{#if question?.project}
+			<a class="btn btn-ghost btn-sm" href={`${base}/p/${encodeURIComponent(question.project)}`}>
+				Prosjekt: {question.project}
+			</a>
+		{/if}
+	</div>
+
+	{#if loading && !question}
+		<p class="muted">Laster {id}…</p>
+	{:else if err}
+		<div class="card" style="padding:16px;color:var(--danger)">{err}</div>
+	{:else if question}
+		<QuestionCard
+			{question}
+			human={Boolean(store.me?.human)}
+			onAnswered={() => {
+				load(id);
+				store.loadAll(true);
+			}}
+		/>
+		{#if question.task_info}
+			<div class="card task-link-box">
+				<span class="muted">Tilknyttet oppgave:</span>
+				<a class="mono" href={`${base}/t/${encodeURIComponent(question.task_info.id)}`}>
+					{question.task_info.id}
+				</a>
+				<span>{question.task_info.title}</span>
+				<span class="badge">{question.task_info.status}</span>
+			</div>
+		{/if}
+	{/if}
+</div>
+
+<style>
+	.qpage {
+		max-width: 760px;
+		margin: 0 auto;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.qnav {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.task-link-box {
+		padding: 12px 14px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		font-size: 13px;
+	}
+</style>

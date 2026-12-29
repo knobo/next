@@ -82,6 +82,28 @@ spec:
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
           volumeMounts:
             - { name: static, mountPath: /static }
+        - name: unpack-ui
+          image: python:3.12-alpine
+          command:
+            - python3
+            - -c
+            - |
+              import os, tarfile
+              src = "/ui-bundle/ui.tar.gz"
+              dst = "/static/v2"
+              if not os.path.isfile(src):
+                  print("board-ui bundle not mounted; /v2 disabled")
+                  raise SystemExit(0)
+              os.makedirs(dst, exist_ok=True)
+              with tarfile.open(src, "r:gz") as tf:
+                  tf.extractall(dst, filter="data")
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: ui-bundle, mountPath: /ui-bundle, readOnly: true }
+            - { name: static, mountPath: /static }
       containers:
         - name: board
           image: python:3.12-alpine
@@ -105,6 +127,8 @@ spec:
               value: https://${BOARD_HOST}
             - name: BOARD_MERMAID
               value: /static/mermaid.min.js
+            - name: BOARD_UI_DIR
+              value: /static/v2
             # The owner's name on the board: the actor string in events, `answered_by` and
             # `pinned_by`. Keep it stable for the life of a board — see board.py.
             - name: BOARD_HUMAN
@@ -164,7 +188,8 @@ spec:
         - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
         - { name: src, configMap: { name: board-src } }
         - { name: policy, configMap: { name: board-policy } }
-        - { name: static, emptyDir: { sizeLimit: 16Mi } }
+        - { name: static, emptyDir: { sizeLimit: 32Mi } }
+        - { name: ui-bundle, configMap: { name: board-ui, optional: true } }
 ---
 apiVersion: v1
 kind: Service
