@@ -2,6 +2,9 @@
 *.db-journal
 __pycache__/
 ui/node_modules/
+web/node_modules/
+web/.svelte-kit/
+web/build/
 # Per-installation configuration: hostnames, the owner's name, the cluster context.
 # board.env.example is the checked-in template.
 board.env

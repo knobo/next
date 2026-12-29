@@ -289,6 +289,20 @@ class TestGrants(unittest.TestCase):
         json_resp = json.loads(body)
         self.assertIn("deploy-dev", json_resp["grants"])
 
+        # 9. Focus page (/p/demo) grant chips carry hidden `back` input and redirect stays on /p/demo
+        html_focus_h = board.html_focus("demo", token="human-token", human=True)
+        self.assertIn("name='back' value='/p/demo'", html_focus_h)
+        status, hdrs, body = self.form_request("POST", f"/agents/{aid}/grants",
+                                               {"grant": "deploy-prod", "project": "demo", "back": "/p/demo"},
+                                               token="human-token")
+        self.assertEqual(status, 302)
+        self.assertEqual(hdrs.get("Location"), "/p/demo")
+        status, hdrs, body = self.form_request("POST", f"/agents/{aid}/grants/revoke",
+                                               {"grant": "deploy-prod", "project": "demo", "back": "/p/demo"},
+                                               token="human-token")
+        self.assertEqual(status, 302)
+        self.assertEqual(hdrs.get("Location"), "/p/demo")
+
 
 if __name__ == "__main__":
     unittest.main()
